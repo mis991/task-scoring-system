@@ -45,7 +45,7 @@ const cellData = v => {
     const j = await api(tok, 'GET', id + '?fields=properties.title,sheets.properties(title,sheetId)');
     data = { name: j.properties.title, sheets: j.sheets.map(s => s.properties.title) };
   } else if (q.op === 'values') {
-    const j = await api(tok, 'GET', id + '/values/' + encodeURIComponent(q.range) + '?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING');
+    const j = await api(tok, 'GET', id + '/values/' + encodeURIComponent(q.range) + '?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=' + (q.serial ? 'SERIAL_NUMBER' : 'FORMATTED_STRING'));   // serial: date cells come back as day numbers (no d/m vs m/d guessing)
     data = j.values || [];
   } else if (q.op === 'cell') {
     const j = await api(tok, 'GET', id + '?includeGridData=true&ranges=' + encodeURIComponent(q.range) + '&fields=sheets.data.rowData.values(effectiveValue,effectiveFormat.numberFormat.type)');

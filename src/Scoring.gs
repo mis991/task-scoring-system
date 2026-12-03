@@ -1,24 +1,23 @@
 /**
- * EM SCORE — Delegation + PC Checklist scoring (built into the system)
+ * EM SCORE — every system calculated here, from raw rows (plan: EM-SCORE-PLAN.md, agreed 3 Dec 2026)
  * --------------------------------------------------------------------
- * Same columns and method as the original "EM Scoring Dashboard → Dashboard (weekly)" (checked: Last Week = the
- * original for all 49 people, all columns):
- *
- *   per person, per period, per system:
- *     Assigned   = planned inside the period (last week: Monday 00:00 … before SUNDAY 00:00, like the original;
- *                  this week / month: up to today — a task due today counts once it is done)
- *     Completed  = of those, done before the period cut (last week: before Sunday 00:00)
- *     On time    = done at / before the planned DATE AND TIME (checklist 23:30) / planned date (delegation)
+ *   per person, per period, per system (PC Checklist · D2C FMS · Hiring & Induction · Firing FMS · Delegation):
+ *     Assigned   = planned inside the period, Monday–Saturday only (nothing planned on a Sunday counts)
+ *                  Last Week: Monday 00:00 … before Sunday 00:00 · Last Month: 1st … last day
+ *                  This Week / This Month: up to today — a task due today counts once it is done
+ *     Completed  = of those, done before the period cut (Last Week: before Sunday 00:00)
+ *     On time    = done at / before the planned DATE AND TIME (checklist 23:30 / 22:59, FMS steps as planned) / planned date (delegation)
  *     Work Completion     = ROUND(Completed / Assigned × 100 − 100, 2)        (N/A if nothing assigned)
  *     Work Done On Time   = ROUND(On time / Completed × 100 − 100, 2)         (N/A if nothing completed)
- *   Average (FMS) 80%        = (sum of WC + WOT of Checklist, D2C, Hiring, Firing) / 2
- *   Average (Delegation) 20% = (Delegation WC + WOT) / 2      (N/A on-time counts as 0)
- *   Final = ROUND(FMS × 80% + Delegation × 20%, 2); one missing → the other; location Delegation → Delegation only.
- *   "Number of Tasks Completed" = done ON TIME (as in the original); status ✓ / ! / ✗ / No Tasks.
+ *     System score        = (WC + WOT) / 2                                    (N/A on-time counts as 0)
+ *   FMS (80%)        = AVERAGE of the person’s FMS system scores (systems with tasks in the period)
+ *   Delegation (20%) = the Delegation system score
+ *   Final = ROUND(FMS × 80% + Delegation × 20%, 2); one missing → the other; location Delegation / AI Automation → Delegation only.
+ *   "Number of Tasks Assigned / Completed" = summed over the FMS systems, Completed = done ON TIME; status ✓ / ! / ✗ / No Tasks.
  *   0 = best … −100 = worst.
  *
- * Office checklist + Delegation are calculated here. Factory / ALCO / D2C / Hiring / Firing run in other sheets:
- * their last-week numbers are READ from the original dashboard (never written; see EM_EXT_SRC).
+ * Where the rows come from: PC Checklist (Office, Factory, ALCO) and Delegation = this app's own tabs; D2C / Hiring /
+ * Firing = the FmsSteps tab, read from the FMS Google Sheets by Fms.gs.
  *
  * Delegation counts the tasks given in the Delegation app (Pending / Completed). Revised rows ("Week Shifted")
  * and deleted rows are not counted — the latest revision is. The one-time copies of checklist tasks made at
@@ -40,7 +39,7 @@
 const EM_LIVE_DEFAULT_ID = '1DkdJAPeB4QEw6gQg5pF2L78otaD4KlO0-vizzTPTQks';   // "ZV EM Scoring — LIVE" (owner mis@zvsteels.com)
 
 const EM_WEIGHT = { CL: 0.8, DEL: 0.2 };
-const EM_TABS = { last: 'EM Score (Last Week)', week: 'EM Score (This Week)', month: 'EM Score (This Month)', detail: 'EM Score Detail', adjust: 'EM Corrections', about: 'How the score works' };
+const EM_TABS = { last: 'EM Score (Last Week)', week: 'EM Score (This Week)', month: 'EM Score (This Month)', lastMonth: 'EM Score (Last Month)', detail: 'EM Score Detail', adjust: 'EM Corrections', about: 'How the score works' };
 
 /** Original EM Scoring Dashboard → "Master doer" (EmpID, Name, Location, Checklist name, Delegation name). Copied once. */
 const EM_MASTER = [
@@ -129,16 +128,24 @@ function emAssignIds_(employees) {
 
 /* ------------------------------ periods ------------------------------ */
 
+/** The 4 periods (period keys of the API, the page and the sheet tabs). */
+const EM_PERIODS = ['last', 'week', 'month', 'lastMonth'];
+
 /**
- * {key, from, to, cut, title} — last week = previous Mon–Sun; this week / month = up to today.
- * `cut` = first day NOT counted (planned and done dates must be before it). Last week: like the original MIS
- * ("planned > Monday 00:00 and < Sunday 00:00", "done < Sunday 00:00") → Sunday itself is not counted.
+ * {key, from, to, cut, title} — `cut` = first day NOT counted (planned and done dates must be before it).
+ *   last      = previous week Monday … Saturday (planned and done before Sunday 00:00, like the original MIS) — official
+ *   week      = this Monday … today, live
+ *   month     = the 1st … today, live
+ *   lastMonth = previous month, 1st … last day
+ * Sundays inside a period are skipped by the score (Mon–Sat rule), not here.
  */
 function emPeriod_(key, today) {
   today = today || todayYmd_();
   const monday = addDays_(today, 1 - isoWeekday_(today));
-  if (key === 'last') { const f = addDays_(monday, -7); return { key: key, from: f, to: addDays_(f, 6), cut: addDays_(f, 6), title: 'Last Week' }; }
-  if (key === 'month') return { key: key, from: today.slice(0, 8) + '01', to: today, cut: addDays_(today, 1), title: 'This Month' };
+  const first = today.slice(0, 8) + '01';
+  if (key === 'last') { const f = addDays_(monday, -7); return { key: key, from: f, to: addDays_(f, 5), cut: addDays_(f, 6), title: 'Last Week' }; }
+  if (key === 'month') return { key: key, from: first, to: today, cut: addDays_(today, 1), title: 'This Month' };
+  if (key === 'lastMonth') { const end = addDays_(first, -1); return { key: key, from: end.slice(0, 8) + '01', to: end, cut: first, title: 'Last Month' }; }
   return { key: 'week', from: monday, to: today, cut: addDays_(today, 1), title: 'This Week' };
 }
 
@@ -162,16 +169,30 @@ function emStats_(n) {
   return { assigned: A, completed: C, onTime: Tm, wc: wc, wot: wot, score: score };
 }
 
-/** Original "Average (FMS) (80%)": (sum of every FMS Work Completion + On Time value) ÷ 2; none → N/A. */
-function emFms_(loc, parts) {
-  if (loc === 'Delegation' || loc === 'AI Automation') return 'N/A';
-  const nums = parts.filter(emNum_);
-  return nums.length ? nums.reduce(function (s, v) { return s + v; }, 0) / 2 : 'N/A';
+/** FMS systems (80%) and every system's name. */
+const EM_FMS_SYS = ['cl', 'd2c', 'hiring', 'firing'];
+const EM_SYS = ['cl', 'd2c', 'hiring', 'firing', 'del'];
+const EM_SYS_NAME = { cl: 'PC Checklist', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', del: 'Delegation' };
+
+/** Locations scored on Delegation only. */
+function emNoFms_(loc) { return loc === 'Delegation' || loc === 'AI Automation'; }
+
+/** One system's score, NOT rounded (the average and the final are rounded once, at the end): (WC + WOT) ÷ 2, N/A on-time = 0. */
+function emSysScore_(st) { return st.assigned ? (st.wc + (st.wot === 'N/A' ? 0 : st.wot)) / 2 : 'N/A'; }
+
+/**
+ * FMS (80%) = average of the person's FMS system scores, over the systems with tasks in the period; none → N/A.
+ * (The old dashboard added the WC + WOT of every system and divided by 2 — a person in 2 systems could reach −200.)
+ */
+function emFmsAvg_(loc, stats) {
+  if (emNoFms_(loc)) return 'N/A';
+  const sc = EM_FMS_SYS.map(function (k) { return stats[k] ? emSysScore_(stats[k]) : 'N/A'; }).filter(emNum_);
+  return sc.length ? sc.reduce(function (s, v) { return s + v; }, 0) / sc.length : 'N/A';
 }
 
-/** Original "Final Score": FMS × 80% + Delegation × 20%; one missing → the other; location "Delegation" → Delegation only. */
+/** Final Score: FMS × 80% + Delegation × 20%; one missing → the other; location Delegation / AI Automation → Delegation only. */
 function emFinal_(fms, del, loc) {
-  if (loc === 'Delegation') return del;
+  if (emNoFms_(loc)) return del;
   if (fms === 'N/A' && del === 'N/A') return 'N/A';
   if (fms === 'N/A') return del;
   if (del === 'N/A') return emRound_(fms);
@@ -187,15 +208,17 @@ function emIcon_(I, J) {
   return '!';
 }
 
-/* ------------------ other FMS (Factory / ALCO / D2C / Hiring / Firing) ------------------ */
+/* ------------------ OLD vs NEW (2-week side-by-side with the original EM Scoring Dashboard) ------------------ */
 
 /**
- * Those systems run in other sheets. Their LAST WEEK numbers are read (read-only, nothing is changed there) from
- * the original EM Scoring Dashboard → "Dashboard (weekly)". Each source is used only when its own week is the
- * same last week (a source that has not recalculated yet is left out and named on the EM page).
+ * For 2 weeks the original "EM Scoring Dashboard → Dashboard (weekly)" keeps running. Every Monday the app reads its
+ * Last Week numbers (read only, never written) and compares them person by person with its own Last Week. Every
+ * difference gets a reason: one of the expected differences of EM-SCORE-PLAN.md, or "unexplained" (to be fixed or
+ * explained before the old dashboard is retired).
  */
 const EM_SOURCE_DEFAULT_ID = '15uS88XWwfl-L68i_PJDVjkuYUP_nUIxYt1thaTfTgGM';   // original "EM Scoring Dashboard" (read only)
-const EM_EXT_SRC = [
+/** Tabs of the original whose week cell says which week they show. key = system / location group. */
+const EM_OLD_SRC = [
   { key: 'd2c', tab: 'D2C', cell: 'H1', name: 'D2C FMS' },
   { key: 'hiring', tab: 'HIRING & INDUCTION ', cell: 'H1', name: 'Hiring & Induction' },
   { key: 'firing', tab: ' Firing FMS', cell: 'H1', name: 'Firing FMS' },
@@ -203,8 +226,24 @@ const EM_EXT_SRC = [
   { key: 'alcoOffice', tab: 'ALCO-OFFICE', cell: 'E1', name: 'ALCO Office checklist' },
   { key: 'alcoFactory', tab: 'ALCO-FACTORY', cell: 'E1', name: 'ALCO Factory checklist' },
 ];
-/** Location → where that person's checklist numbers come from (Office = this app). */
-const EM_LOC_SRC = { 'D2C Fms': 'd2c', 'Factory': 'factory', 'Alco - Office': 'alcoOffice', 'Alco - Factory': 'alcoFactory' };
+/** Location → the original's tab that held that person's checklist (Office = this app in both). */
+const EM_LOC_SRC = { 'Factory': 'factory', 'Alco - Office': 'alcoOffice', 'Alco - Factory': 'alcoFactory' };
+/** Holiday List of the old D2C scoring sheets (only used to explain differences: the app moves D2C steps off the app's holidays). */
+const EM_OLD_D2C_HOLIDAYS = ['2026-08-15', '2026-08-28', '2026-09-05', '2026-09-14', '2026-09-25', '2026-10-02', '2026-10-20', '2026-11-10', '2026-10-11'];
+
+/** Reasons a person's numbers can differ (labels shown on the page). */
+const EM_REASONS = {
+  avg: 'In more than one FMS: average of the systems (old: sum ÷ 2)',
+  sunday: 'Hiring / Firing step planned on a Sunday: no longer counted',
+  d2cFirst: 'First D2C step planned on a Monday: the old sheet skipped it',
+  delegation: 'Delegation now has a score (old: not scored)',
+  holiday: 'D2C step moved off an app holiday that the old D2C list did not have',
+  checklist: 'Factory / ALCO checklist now counted from the app (old: their own sheet)',
+  doneOnTime: '"Tasks Completed" = done on time for every system (the old D2C column counted every step done)',
+  stale: 'The old dashboard had not been updated for this week',
+  oldOnly: 'Not in the new EM Score',
+  newOnly: 'Not in the old dashboard',
+};
 
 function emSourceId_() {
   const v = PropertiesService.getScriptProperties().getProperty('EM_SOURCE_ID');
@@ -219,102 +258,195 @@ function emWeekOf_(v) {
   return y ? addDays_(y, 1 - isoWeekday_(y)) : '';
 }
 
-function emExtFetch_(today) {
+/** A cell of the original: number (rounded to 2 decimals) · 'N/A' (N/A, Not Found, -, …) · '' (empty). */
+function emOldVal_(x) {
+  if (x === '' || x == null) return '';
+  if (typeof x === 'number') return emRound_(x);
+  const t = String(x).replace(/,/g, '').trim();
+  if (t === '') return '';
+  return isFinite(Number(t)) ? emRound_(Number(t)) : 'N/A';
+}
+
+/** Reads the original's Last Week: {from, rows: {empId: {...}}, stale: [{key, name, week}], at}. Throws if it cannot be read. */
+function emOldFetch_(today) {
   const P = emPeriod_('last', today);
   const book = SpreadsheetApp.openById(emSourceId_());
-  const ok = {}, stale = [];
-  EM_EXT_SRC.forEach(function (s) {
+  const stale = [];
+  EM_OLD_SRC.forEach(function (s) {
     let w = '';
     try { const sh = book.getSheetByName(s.tab); w = sh ? emWeekOf_(sh.getRange(s.cell).getValue()) : ''; } catch (e) { w = ''; }
-    ok[s.key] = w === P.from;
-    if (!ok[s.key]) stale.push(s.name + (w ? ' still shows the week of ' + fmtShortY_(w) : ' could not be read'));
+    if (w !== P.from) stale.push({ key: s.key, name: s.name, week: w });
   });
   const sh = book.getSheetByName('Dashboard (weekly)');
   if (!sh) throw new Error('Tab "Dashboard (weekly)" not found in the original EM Scoring Dashboard.');
   const n = sh.getLastRow() - 5;
   const vals = n > 0 ? sh.getRange(6, 1, n, 19).getValues() : [];
-  const v = function (x) { if (x === '' || x == null) return ''; if (typeof x === 'number') return emRound_(x); const s = String(x).trim(); return s !== '' && isFinite(Number(s)) ? emRound_(Number(s)) : s; };
-  const rows = {};
+  const rows = {}, V = emOldVal_;
   vals.forEach(function (r) {
     const id = String(r[0]).trim();
     if (!/^ID-\d+$/.test(id)) return;
-    const loc = String(r[2]).trim(), src = EM_LOC_SRC[loc], row = { l: loc };
-    if (src && ok[src]) { row.I = v(r[8]); row.J = v(r[9]); row.L = v(r[11]); row.M = v(r[12]); }
-    if (ok.d2c) { row.N = v(r[13]); row.O = v(r[14]); }
-    if (ok.hiring) { row.P = v(r[15]); row.Q = v(r[16]); }
-    if (ok.firing) { row.R = v(r[17]); row.S = v(r[18]); }
-    rows[id] = row;
+    rows[id] = { name: String(r[1]).trim(), location: String(r[2]).trim(), fms: V(r[5]), del: V(r[6]), final: V(r[7]), assigned: V(r[8]), completed: V(r[9]), icon: String(r[10] || '').trim(),
+      cl: [V(r[11]), V(r[12])], d2c: [V(r[13]), V(r[14])], hiring: [V(r[15]), V(r[16])], firing: [V(r[17]), V(r[18])] };
   });
   return { from: P.from, rows: rows, stale: stale, at: stamp_(new Date()) };
 }
 
-function emSourceErrorText_(e) {
+function emOldErrorText_(e) {
   const m = String((e && e.message) || e || '');
+  if (/not connected|GOOGLE_SERVICE_ACCOUNT_FILE/i.test(m)) return 'Google Sheets is not connected on this server (no service account yet).';
   if (/not found|does not exist|Requested entity/i.test(m)) return 'Original EM Scoring Dashboard not found (' + m.slice(0, 100) + ')';
-  if (/permission|access|denied|authoriz/i.test(m)) return 'pc.zvsteels@gmail.com cannot read the original EM Scoring Dashboard — share it with pc.zvsteels@gmail.com as Viewer (Factory / ALCO / D2C / Hiring / Firing scores need it).';
+  if (/permission|access|denied|authoriz/i.test(m)) return 'No permission to read the original EM Scoring Dashboard — share it as Viewer with the app\'s Google account.';
   return m.slice(0, 250);
 }
 
-/**
- * Last week's numbers of the other systems: stored copy, refreshed at most every 10 minutes (every hour once all
- * sources are on the right week). force = read now. Never throws: if the dashboard can't be read, the last good copy
- * of the same week is used, else nothing (those columns show N/A and the EM page says why).
- */
-function emExt_(opts) {
-  opts = opts || {};
-  const props = PropertiesService.getScriptProperties();
-  const today = opts.today || todayYmd_(), P = emPeriod_('last', today);
-  let snap = null;
-  try { snap = JSON.parse(props.getProperty('EM_EXT') || 'null'); } catch (e) { snap = null; }
-  const same = snap && snap.from === P.from;
-  if (!emSourceId_()) return null;
-  const age = same ? Date.now() - (snap.ts || 0) : Infinity;
-  if (!opts.force && (opts.noFetch || age < (snap && snap.stale && snap.stale.length ? 10 : 60) * 60000)) return same ? snap : null;
-  try {
-    const s = emExtFetch_(today);
-    s.ts = Date.now();
-    props.setProperty('EM_EXT', JSON.stringify(s));
-    props.setProperty('EM_EXT_ERR', '');
-    return s;
-  } catch (e) {
-    props.setProperty('EM_EXT_ERR', emSourceErrorText_(e));
-    return same ? snap : null;
-  }
+/** Facts from FmsSteps that explain differences, per person, for the week starting `from`. */
+function emCompareFacts_(fms, from, hol) {
+  const f = {}, end = addDays_(from, 7), old = {};
+  EM_OLD_D2C_HOLIDAYS.forEach(function (h) { old[h] = true; });
+  const F = function (id) { return f[id] = f[id] || { sundayHiring: 0, sundayFiring: 0, d2cMonday: 0, holidayMoved: 0 }; };
+  (fms || []).forEach(function (o) {
+    const sp = o.SheetPlanned instanceof Date ? ymd_(o.SheetPlanned) : '', pl = o.Planned instanceof Date ? ymd_(o.Planned) : '';
+    if (!sp || sp < addDays_(from, -2) || sp >= end) return;
+    const id = String(o.EmpID), sys = String(o.Sys);
+    if ((sys === 'hiring' || sys === 'firing') && sp >= from && isoWeekday_(sp) === 7) F(id)[sys === 'hiring' ? 'sundayHiring' : 'sundayFiring']++;
+    if (sys === 'd2c' && Number(o.StepNo) === 1 && pl === from) F(id).d2cMonday++;
+    if (sys === 'd2c' && pl !== sp && hol[sp] && !old[sp] && (pl >= from && pl < end || sp >= from)) F(id).holidayMoved++;
+  });
+  return f;
 }
 
-function emExtInfo_(ext) {
-  return { on: !!emSourceId_(), at: ext ? ext.at : '', stale: ext ? ext.stale || [] : [], error: getSetting_('EM_EXT_ERR', '') };
+/** Same value? Numbers within 0.01; '' and N/A both mean "no score". */
+function emSame_(a, b) {
+  const na = function (v) { return v === '' || v === 'N/A' || v == null; };
+  if (na(a) && na(b)) return true;
+  if (emNum_(a) && emNum_(b)) return Math.abs(a - b) < 0.011;
+  return false;
+}
+
+/**
+ * Old vs New for Last Week. old = emOldFetch_() result. Row: {empId, name, location, status: same|explained|unexplained,
+ * reasons: [code], unexplained: [what], fields: [{label, old, new, same}]}.
+ */
+function emCompare_(old, opts) {
+  opts = opts || {};
+  const today = opts.today || todayYmd_();
+  const data = opts.data || emData_();
+  const r = emCompute_('last', { today: today, data: data });
+  const P = r.period;
+  const facts = emCompareFacts_(data.fms, P.from, opts.hol || holidaySet_());
+  const staleKey = {};
+  (old.stale || []).forEach(function (s) { staleKey[s.key] = true; });
+  const out = [], seen = {};
+  const pair = function (x, k) { return (x.systems || []).indexOf(k) < 0 ? ['', ''] : [x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot]; };
+  r.rows.forEach(function (x) {
+    seen[x.empId] = 1;
+    const o = old.rows[x.empId];
+    if (!o) {
+      const scored = emNum_(x.final);
+      out.push({ empId: x.empId, name: x.name, location: x.location, status: scored ? 'explained' : 'same', reasons: scored ? ['newOnly'] : [], unexplained: [], oldFinal: '', newFinal: x.final, fields: [] });
+      return;
+    }
+    const fx = facts[x.empId] || {};
+    const fields = [], reasons = {}, un = [];
+    const add = function (label, ov, nv) { const same = emSame_(ov, nv); fields.push({ label: label, old: ov, new: nv, same: same }); return !same; };
+    const dFinal = add('Final Score', o.final, x.final);
+    const dFms = add('FMS (80%)', o.fms, x.fms);
+    const dDel = add('Delegation (20%)', o.del, x.delAvg);
+    const z = function (v) { return v === 0 ? '' : v; };   // task counts: 0, blank and N/A all mean "no task"
+    const dA = add('Tasks Assigned', z(o.assigned), z(x.assigned));
+    const dC = add('Tasks Completed', z(o.completed), z(x.completed));
+    /** Expected reasons a system of this person can differ (none → unexplained). */
+    const why = function (k) {
+      if (k === 'cl') { const src = EM_LOC_SRC[x.location]; return src ? [staleKey[src] ? 'stale' : 'checklist'] : []; }
+      if (staleKey[k]) return ['stale'];
+      if (k === 'd2c') return (fx.d2cMonday ? ['d2cFirst'] : []).concat(fx.holidayMoved ? ['holiday'] : []);
+      return (k === 'hiring' && fx.sundayHiring) || (k === 'firing' && fx.sundayFiring) ? ['sunday'] : [];
+    };
+    const set = function (c) { reasons[c] = 1; };
+    let sysDiff = false;
+    ['cl', 'd2c', 'hiring', 'firing'].forEach(function (k) {
+      const np = pair(x, k), op = o[k];
+      const none = op[0] === -100 && np[0] === -100;   // nothing done: the old sheets show on-time 0, the app N/A — same score
+      const d1 = add(EM_SYS_NAME[k] + ' WC', op[0], np[0]), d2 = add(EM_SYS_NAME[k] + ' WOT', none ? 'N/A' : op[1], none ? 'N/A' : np[1]);
+      if (!d1 && !d2) return;
+      sysDiff = true;
+      const c = why(k);
+      if (c.length) c.forEach(set); else un.push(EM_SYS_NAME[k]);
+    });
+    const multi = (x.fmsSys || []).length > 1;
+    if (dDel) { if (emNum_(x.delAvg) && !emNum_(o.del)) reasons.delegation = 1; else un.push('Delegation'); }
+    if (dFms && multi) reasons.avg = 1;
+    if (dFms && !sysDiff && !multi) un.push('FMS');
+    const doneAll = (x.fmsSys || []).reduce(function (t, k) { return t + x.sys[k].completed; }, 0);
+    if (dC && !dA && emSame_(o.completed, doneAll)) reasons.doneOnTime = 1;   // old counted done steps, new counts done on time
+    else if ((dA || dC) && !sysDiff && !multi) {   // only the counts differ (same scores): a step counted on one side only
+      const c = [].concat.apply([], (x.fmsSys || []).map(why));
+      if (c.length) c.forEach(set); else un.push('Tasks');
+    }
+    if (dFinal && !dFms && !dDel) un.push('Final Score');
+    const codes = Object.keys(reasons);
+    const status = !fields.some(function (f) { return !f.same; }) ? 'same' : un.length ? 'unexplained' : 'explained';
+    out.push({ empId: x.empId, name: x.name, location: x.location, status: status, reasons: codes, unexplained: un, oldFinal: o.final, newFinal: x.final, fields: fields });
+  });
+  Object.keys(old.rows).forEach(function (id) {
+    if (seen[id]) return;
+    const o = old.rows[id];
+    out.push({ empId: id, name: o.name, location: o.location, status: emNum_(o.final) ? 'explained' : 'same', reasons: emNum_(o.final) ? ['oldOnly'] : [], unexplained: [], oldFinal: o.final, newFinal: '', fields: [] });
+  });
+  const count = function (st) { return out.filter(function (y) { return y.status === st; }).length; };
+  return { period: P, oldAt: old.at, oldFrom: old.from, stale: old.stale || [], rows: out, reasonLabels: EM_REASONS,
+    summary: { same: count('same'), explained: count('explained'), unexplained: count('unexplained') } };
+}
+
+/**
+ * Admin: Old vs New for Last Week. refresh = read the original now; otherwise the copy read earlier this week is used
+ * (read automatically the first time). The copy is kept in the EM_OLD property.
+ */
+function api_emCompare(token, refresh) {
+  requireAdmin_(token);
+  const props = PropertiesService.getScriptProperties(), P = emPeriod_('last');
+  if (!emSourceId_()) return { off: true };
+  let old = null, error = '';
+  try { old = JSON.parse(props.getProperty('EM_OLD') || 'null'); } catch (e) { old = null; }
+  if (old && old.from !== P.from) old = null;
+  if (refresh || !old) {
+    try { old = emOldFetch_(); props.setProperty('EM_OLD', JSON.stringify(old)); }
+    catch (e) { error = emOldErrorText_(e); }
+  }
+  if (!old) return { error: error, period: P };
+  const res = emCompare_(old, {});
+  res.error = error;   // a failed re-read: the earlier copy is shown, with the reason
+  return res;
 }
 
 /* ------------------------------ the score ------------------------------ */
 
-/** Everything the score needs, read ONCE (the sheet write computes 3 periods from the same read). */
-function emData_(opts) {
-  opts = opts || {};
-  return { cl: readAll_(SHEET.CL), del: readAll_(SHEET.DEL), adj: emAdjustments_(), emps: getEmployees_(), ext: emExt_({ force: opts.forceExt, noFetch: opts.noFetchExt }) };
+/** Everything the score needs, read ONCE (the sheet write computes every period from the same read). */
+function emData_() {
+  return { cl: readAll_(SHEET.CL), del: readAll_(SHEET.DEL), fms: readAll_(SHEET.FMS), adj: emAdjustments_(), emps: getEmployees_() };
 }
 
 /**
- * Scores of every person for one period, in the layout of the original "Dashboard (weekly)".
- * Per system (PC Checklist in this app, Delegation in this app):
- *   Assigned  = planned inside the period (and not later than today) · a task due today counts once it is done
- *   Completed = of those, done before the period's cut day
- *   On time   = of those, done at or before the PLANNED DATE AND TIME (checklist; e.g. 23:30) / planned date (delegation)
- * Row columns like the original: Average (FMS) 80% · Average (Delegation) 20% · Final · Number of Tasks Assigned ·
- * Number of Tasks Completed (= done ON TIME, as in the original) · status · Checklist / D2C / Hiring / Firing / Delegation.
+ * Scores of every person for one period (method: see the top of this file).
+ * Row: fms (80%) · delAvg (20%) · final · assigned / completed (= on time) summed over the FMS systems · icon ·
+ * wc / wot (PC Checklist; '' when the person has no checklist task but another FMS) · sys {cl, d2c, hiring, firing, del}
+ * = every system's counts + WC / WOT / score · cl / del / other {d2c, hiring, firing} (same numbers, older shape).
  */
 function emCompute_(key, opts) {
   opts = opts || {};
   const today = opts.today || todayYmd_();
   const P = emPeriod_(key, today);
   const data = opts.data || emData_();
-  const ext = key === 'last' && data.ext && data.ext.from === P.from ? data.ext : null;
   const countInitial = getSetting_('SCORE_INITIAL_DEL', 'no') === 'yes';
   const delFrom = opts.delFrom != null ? opts.delFrom : (PropertiesService.getScriptProperties().getProperty('DEL_IMPORT_DAY') || '');
-  const tally = {};   // empId → {cl:{a,c,t}, del:{a,c,t}, items:[]}
-  const T = function (id) { return tally[id] = tally[id] || { cl: { a: 0, c: 0, t: 0 }, del: { a: 0, c: 0, t: 0 }, items: [] }; };
+  const tally = {};   // empId → {cl, d2c, hiring, firing, del: {a, c, t}, items: []}
+  const T = function (id) {
+    if (!tally[id]) { tally[id] = { items: [] }; EM_SYS.forEach(function (k) { tally[id][k] = { a: 0, c: 0, t: 0 }; }); }
+    return tally[id];
+  };
   const take = function (sys, empId, due, plannedAt, doneAt, task, ref) {
     if (!due || due < P.from || due >= P.cut) return;
+    if (isoWeekday_(due) === 7) return;            // Mon–Sat: nothing planned on a Sunday counts
     const doneYmd = doneAt ? ymd_(doneAt) : '';
     const isDone = !!doneYmd && doneYmd < P.cut;
     if (due >= today && !isDone) return;           // due today / later and not done yet → not counted yet
@@ -343,6 +475,11 @@ function emCompute_(key, opts) {
     if (t.Status === 'Completed' && !(t.CompletedAt instanceof Date)) return;
     take('del', t.EmpID, ymd_(t.PlannedDate), null, t.Status === 'Completed' ? asDate(t.CompletedAt) : null, t.Task, t.TaskID);
   });
+  (data.fms || []).forEach(function (f) {   // D2C / Hiring / Firing steps (FmsSteps); a step whose planned date could not be read is listed by Fms.gs, not scored
+    const sys = String(f.Sys), planned = asDate(f.Planned);
+    if (!planned || ['d2c', 'hiring', 'firing'].indexOf(sys) < 0) return;
+    take(sys, f.EmpID, ymd_(planned), planned, asDate(f.Actual), f.Step, f.Ref);
+  });
 
   // manual corrections (EmAdjust) dated inside this period
   const adjBy = {};
@@ -353,42 +490,39 @@ function emCompute_(key, opts) {
 
   const emps = data.emps, byId = {};
   emps.forEach(function (e) { byId[String(e.EmpID)] = e; });
+  const fmsDoer = {};   // empId → FMS systems this person is the doer of (FMS_SOURCES)
+  FMS_SOURCES.forEach(function (f) { (fmsDoer[f.empId] = fmsDoer[f.empId] || {})[f.sys] = true; });
   const rows = [], seen = {};
   const make = function (id, name, loc, inMaster) {
-    const x0 = tally[id] || T(id);
+    const x = tally[id] || T(id);
     const adj = adjBy[id] || [];
-    const e = ext && ext.rows[id];
-    const fromOrig = !!(e && EM_LOC_SRC[loc] && e.I !== undefined);       // checklist numbers of this person come from the original
-    // Factory / Alco people: while the original dashboard has their week, its numbers ARE their checklist (the same tasks are also
-    // in this app since the 4-sheet import) -> count them once, from the original
-    const x = fromOrig ? { cl: { a: 0, c: 0, t: 0 }, del: x0.del, items: x0.items.filter(function (i) { return i.sys !== 'cl'; }) } : x0;
-    const noFms = loc === 'Delegation' || loc === 'AI Automation';
-    // raw counts (before corrections): this app's tasks + (other locations) the original's counts
-    const raw = { cl: { a: x.cl.a, c: x.cl.c, t: x.cl.t }, del: { a: x.del.a, c: x.del.c, t: x.del.t } };
-    if (fromOrig && emNum_(e.I)) {
-      const oa = e.I, ot = emNum_(e.J) ? e.J : 0;
-      const oc = emNum_(e.L) ? Math.round((e.L + 100) * oa / 100) : (oa ? 0 : 0);
-      raw.cl.a += oa; raw.cl.c += Math.max(oc, ot); raw.cl.t += ot;
-    }
-    const n = { cl: { a: raw.cl.a, c: raw.cl.c, t: raw.cl.t }, del: { a: raw.del.a, c: raw.del.c, t: raw.del.t } };
-    adj.forEach(function (a) { const s = n[a.sys]; s.a += a.dA; s.c += a.dC; s.t += a.dT; });
-    const cl = emStats_(n.cl), del = emStats_(n.del);
-    const clAdj = adj.some(function (a) { return a.sys === 'cl'; });
-    // original columns I / J / Checklist WC / WOT
-    let I, J, L, M;
-    if (fromOrig && !clAdj && !x.cl.a) { I = e.I; J = e.J; L = e.L; M = e.M; cl.src = 'original'; }
-    else if (noFms) { I = ''; J = ''; L = ''; M = ''; }   // like the original: no checklist columns for Delegation / AI Automation
-    else if (EM_LOC_SRC[loc] && !fromOrig && !n.cl.a) { I = ''; J = ''; L = key === 'last' ? 'N/A' : ''; M = L; cl.src = 'original'; }
-    else { I = cl.assigned; J = cl.onTime; L = cl.wc; M = cl.wc === 'N/A' ? 'N/A' : cl.wot; cl.src = fromOrig ? 'both' : 'app'; }
-    const o = function (k) { return e && e[k] !== undefined ? e[k] : 'N/A'; };
-    const other = { d2c: { wc: o('N'), wot: o('O') }, hiring: { wc: o('P'), wot: o('Q') }, firing: { wc: o('R'), wot: o('S') } };
-    const fms = emFms_(loc, [L, M, other.d2c.wc, other.d2c.wot, other.hiring.wc, other.hiring.wot, other.firing.wc, other.firing.wot]);
-    const delAvg = del.score;
+    const noFms = emNoFms_(loc);
+    const n = {}, st = {};   // n = counts incl. corrections, before clamping (api_emAdjust adds its delta to this)
+    EM_SYS.forEach(function (k) { n[k] = { a: x[k].a, c: x[k].c, t: x[k].t }; });
+    adj.forEach(function (a) { const s = n[a.sys]; if (s) { s.a += a.dA; s.c += a.dC; s.t += a.dT; } });
+    EM_SYS.forEach(function (k) { st[k] = emStats_(n[k]); });
+    st.cl.src = 'app';
+    const fmsSys = noFms ? [] : EM_FMS_SYS.filter(function (k) { return st[k].assigned > 0; });
+    const fmsRaw = emFmsAvg_(loc, st);
+    const I = noFms ? '' : fmsSys.reduce(function (s, k) { return s + st[k].assigned; }, 0);
+    const J = noFms ? '' : fmsSys.reduce(function (s, k) { return s + st[k].onTime; }, 0);
+    let wc, wot;
+    if (noFms) { wc = ''; wot = ''; }                                          // like the original: no checklist columns for Delegation / AI Automation
+    else if (st.cl.assigned) { wc = st.cl.wc; wot = st.cl.wc === 'N/A' ? 'N/A' : st.cl.wot; }
+    else if (fmsSys.length) { wc = ''; wot = ''; }                             // no checklist but another FMS (D2C people)
+    else { wc = 'N/A'; wot = 'N/A'; }
+    const other = {};
+    ['d2c', 'hiring', 'firing'].forEach(function (k) { other[k] = { wc: st[k].wc, wot: st[k].wc === 'N/A' ? 'N/A' : st[k].wot }; });
+    const delAvg = st.del.score;
+    // systems that apply to this person (page / sheet show the others as blank): checklist (not D2C staff), their FMS sheets, delegation
+    const systems = noFms ? ['del'] : EM_SYS.filter(function (k) {
+      return k === 'del' || (k === 'cl' ? loc !== 'D2C Fms' : !!(fmsDoer[id] && fmsDoer[id][k])) || n[k].a > 0;
+    });
     return {
       empId: id, name: name, location: loc || '', inMaster: inMaster, hasPerson: !!byId[id],
-      fms: emNum_(fms) ? emRound_(fms) : fms, delAvg: delAvg, final: emFinal_(fms, delAvg, loc),
-      assigned: I, completed: J, icon: emIcon_(I, J), wc: L, wot: M,
-      cl: cl, del: del, other: other, raw: n, adj: adj,   // raw = counts incl. corrections, before clamping (api_emAdjust adds its delta to this)
+      fms: emNum_(fmsRaw) ? emRound_(fmsRaw) : fmsRaw, delAvg: delAvg, final: emFinal_(fmsRaw, delAvg, loc),
+      assigned: I, completed: J, icon: emIcon_(I, J), wc: wc, wot: wot,
+      sys: st, fmsSys: fmsSys, systems: systems, cl: st.cl, del: st.del, other: other, raw: n, adj: adj,
       items: opts.items ? x.items.sort(function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : 0; }) : undefined,
     };
   };
@@ -406,7 +540,24 @@ function emCompute_(key, opts) {
     office: ms.filter(function (r) { return r.location === 'Office'; }).length, factory: ms.filter(function (r) { return r.location === 'Factory'; }).length,
     assigned: tot('assigned'), completed: tot('completed'),
   };
-  return { period: P, today: today, weights: EM_WEIGHT, rows: rows, summary: summary, ext: key === 'last' ? emExtInfo_(ext) : null, generatedAt: stamp_(new Date()) };
+  return { period: P, today: today, weights: EM_WEIGHT, rows: rows, summary: summary, fms: emFmsInfo_(), generatedAt: stamp_(new Date()) };
+}
+
+/** FMS sheets status for the EM page / sheet note: names of the sheets that could not be read + how many steps need a look. */
+function emFmsInfo_() {
+  const src = fmsStatus_().sources, byErr = {}, order = [];
+  let at = '', flagged = 0;
+  Object.keys(src).forEach(function (k) {
+    const s = src[k];
+    if (!s.ok) {   // sheets failing for the same reason are named together
+      const e = s.error + (s.at ? ' — using the copy of ' + s.at : '');
+      if (!byErr[e]) { byErr[e] = []; order.push(e); }
+      byErr[e].push(s.name + ' (' + s.doer + ')');
+    }
+    if (s.at && s.at > at) at = s.at;
+    flagged += Number(s.flagged) || 0;
+  });
+  return { at: at, failed: order.map(function (e) { return byErr[e].join(', ') + ': ' + e; }), flagged: flagged };
 }
 
 /* ------------------------------ app API ------------------------------ */
@@ -417,7 +568,7 @@ function emAdjustments_() {
   try { rows = readAll_(SHEET.ADJ); } catch (e) { return []; }
   return rows.filter(function (a) { return String(a.Status) !== 'Removed'; }).map(function (a) {
     return {
-      id: String(a.AdjID), empId: String(a.EmpID), name: a.Name, sys: a.Sys === 'del' ? 'del' : 'cl',
+      id: String(a.AdjID), empId: String(a.EmpID), name: a.Name, sys: EM_SYS.indexOf(String(a.Sys)) >= 0 ? String(a.Sys) : 'cl',
       date: a.Date instanceof Date ? ymd_(a.Date) : String(a.Date).slice(0, 10),
       dA: Number(a.dAssigned) || 0, dC: Number(a.dCompleted) || 0, dT: Number(a.dOnTime) || 0,
       reason: String(a.Reason || ''), at: stamp_(a.CreatedAt), by: String(a.CreatedBy || ''),
@@ -428,13 +579,13 @@ function emAdjustments_() {
 /**
  * Edit one EM row: set the NEW totals of one system (Assigned / Completed / On time) for this person in this period.
  * The difference is saved as a correction (with reason) dated f.date (default: first day of the period).
- * f = { key, empId, sys:'cl'|'del', assigned, completed, onTime, date?, reason }
+ * f = { key, empId, sys:'cl'|'d2c'|'hiring'|'firing'|'del', assigned, completed, onTime, date?, reason }
  */
 function api_emAdjust(token, f) {
   requireAdmin_(token);
-  const key = ['last', 'week', 'month'].indexOf(f.key) >= 0 ? f.key : 'last';
-  const sys = f.sys === 'del' ? 'del' : f.sys === 'cl' ? 'cl' : null;
-  if (!sys) throw new Error('Choose PC Checklist or Delegation.');
+  const key = EM_PERIODS.indexOf(f.key) >= 0 ? f.key : 'last';
+  const sys = EM_SYS.indexOf(f.sys) >= 0 ? f.sys : null;
+  if (!sys) throw new Error('Choose the system to correct.');
   const reason = String(f.reason || '').trim();
   if (reason.length < 3) throw new Error('Please write a reason for the change.');
   const num = function (v, label) {
@@ -452,15 +603,15 @@ function api_emAdjust(token, f) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < P.from || date > P.to) throw new Error('The date must be inside ' + P.title + ' (' + fmtShortY_(P.from) + ' – ' + fmtShortY_(P.to) + ').');
     const row = r.rows.filter(function (x) { return x.empId === String(f.empId); })[0];
     if (!row) throw new Error('Employee not found in the EM Score.');
-    if (sys === 'cl' && (row.location === 'D2C Fms' || row.location === 'Delegation' || row.location === 'AI Automation')) throw new Error(row.location === 'D2C Fms' ? 'The D2C numbers come from the D2C FMS sheet — correct them there (or correct Delegation here).' : 'This person has no checklist score (location ' + row.location + ') — only Delegation can be corrected.');
-    const cur = row[sys], raw = row.raw[sys];   // delta from the RAW counts, so the saved totals are exactly what was typed
+    if (sys !== 'del' && emNoFms_(row.location)) throw new Error('This person has no FMS score (location ' + row.location + ') — only Delegation can be corrected.');
+    const cur = row.sys[sys], raw = row.raw[sys];   // delta from the RAW counts, so the saved totals are exactly what was typed
     const d = { a: A - raw.a, c: C - raw.c, t: Tm - raw.t };
     if (A === cur.assigned && C === cur.completed && Tm === cur.onTime) throw new Error('Nothing changed.');
     appendRows_(SHEET.ADJ, [{
       AdjID: 'A' + randomId_(6), EmpID: row.empId, Name: row.name, Sys: sys, Date: date, dAssigned: d.a, dCompleted: d.c, dOnTime: d.t,
       Reason: reason.slice(0, 300), CreatedAt: new Date(), CreatedBy: 'App', Status: 'Active',
     }]);
-    log_('App', 'EM_ADJUST', row.empId, row.name + ' · ' + (sys === 'cl' ? 'PC Checklist' : 'Delegation') + ' · ' + P.title + ' · ' +
+    log_('App', 'EM_ADJUST', row.empId, row.name + ' · ' + EM_SYS_NAME[sys] + ' · ' + P.title + ' · ' +
       cur.assigned + '/' + cur.completed + '/' + cur.onTime + ' → ' + A + '/' + C + '/' + Tm + ' · ' + reason);
   });
   return emAfterChange_(key);
@@ -510,24 +661,26 @@ function api_emScore(token, key) {
   return r;
 }
 
-/** "Update sheet now": also reads Factory / ALCO / D2C / Hiring / Firing from the original dashboard right now. */
+/** "Update sheet now": also reads the FMS sheets (D2C / Hiring / Firing) right now. */
 function api_emWriteSheets(token) {
   requireAdmin_(token);
-  return writeEmSheets_({ forceExt: true });
+  try { fmsRefresh_({ force: true }); } catch (e) { console.error(e); }
+  return writeEmSheets_();
 }
 
 /* ------------------------------ sheet tabs ------------------------------ */
 
-/** The 10 columns of the EM sheet (design as before; numbers follow the original dashboard's method). */
-const EM_HEAD = ['EmpID', 'Name', 'Location', 'Final Score', 'Number of Tasks Assigned', 'Number of Tasks Completed', 'Work Completion', 'Work Done On Time', 'Delegation', 'PC Checklist'];
+/** Columns of the EM sheet tabs and of the Excel download (same order). WC = Work Completion, WOT = Work Done On Time. */
+const EM_HEAD = ['EmpID', 'Name', 'Location', 'Final Score', 'FMS (80%)', 'Delegation (20%)', 'Number of Tasks Assigned', 'Number of Tasks Completed', 'Status',
+  'Checklist WC', 'Checklist WOT', 'D2C WC', 'D2C WOT', 'Hiring WC', 'Hiring WOT', 'Firing WC', 'Firing WOT', 'Delegation WC', 'Delegation WOT'];
+const EM_HEAD_SCORE = [3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];   // 0-based columns holding scores (red when negative)
 
 /** Never write into the original EM Scoring Dashboard (it is read only). */
 function emIsOriginal_(id) { return !!id && (id === EM_SOURCE_DEFAULT_ID || id === emSourceId_()); }
 
 /**
  * Writes the 3 EM Score tabs + detail + corrections into this database AND into the live sheet in mis@ Drive.
- * Runs every night, within 10 minutes of any change (EM_DIRTY), and from the app. opts.forceExt = read the
- * other systems from the original dashboard now ("Update sheet now").
+ * Runs every night, within 10 minutes of any change (EM_DIRTY — also set when the FMS sheets changed), and from the app.
  */
 function writeEmSheets_(opts) {
   const ss = SpreadsheetApp.getActive();
@@ -542,13 +695,12 @@ function writeEmSheets_(opts) {
 function emWriteAllLocked_(ss, props, opts) {
   props.setProperty('EM_DIRTY', '0');   // reset FIRST: a change made while writing marks it dirty again → next run picks it up
   const today = todayYmd_();
-  const data = emData_({ forceExt: opts.forceExt });
+  const data = emData_();
   const results = {};
-  ['last', 'week', 'month'].forEach(function (k) { results[k] = emCompute_(k, { today: today, data: data }); });
-  props.setProperty('EM_EXT_USED', emExtHash_(data.ext));
+  EM_PERIODS.forEach(function (k) { results[k] = emCompute_(k, { today: today, data: data }); });
   const adj = data.adj;
   const writeAll = function (book, live) {
-    ['last', 'week', 'month'].forEach(function (k) { emWriteMain_(book, EM_TABS[k], results[k], live); });
+    EM_PERIODS.forEach(function (k) { emWriteMain_(book, EM_TABS[k], results[k], live); });
     emWriteDetail_(book, results);
     emWriteAdjust_(book, adj);
     if (live) emWriteAbout_(book);
@@ -571,7 +723,7 @@ function emWriteAllLocked_(ss, props, opts) {
   }
   if (liveId) props.setProperty('EM_LIVE_ERROR', liveErr);
   log_('System', 'EM_SCORE', '', 'EM Score tabs updated' + (liveId ? (liveErr ? ' · LIVE sheet failed: ' + liveErr : ' · live sheet updated') : ''));
-  return { updatedAt: at, people: results.last.rows.length, sheetUrl: ss.getUrl(), live: emLiveInfo_(), ext: results.last.ext };
+  return { updatedAt: at, people: results.last.rows.length, sheetUrl: ss.getUrl(), live: emLiveInfo_(), fms: results.last.fms };
 }
 
 /** Plain-language reason when the live sheet cannot be written (shown in the app). */
@@ -583,27 +735,11 @@ function emLiveErrorText_(e) {
   return m.slice(0, 300);
 }
 
-/**
- * Every 10 minutes: rewrite only if something changed since the last write — a task change in the app (EM_DIRTY)
- * or new numbers of the other systems in the original dashboard (read at most every 10–60 minutes).
- */
+/** Every 10 minutes: rewrite only if something changed since the last write (EM_DIRTY: a task change in the app, or new FMS steps). */
 function emSyncIfDirty_() {
-  const props = PropertiesService.getScriptProperties();
-  let ext = null;
-  try { ext = emExt_({}); } catch (e) { ext = null; }
-  const extChanged = emExtHash_(ext) !== String(props.getProperty('EM_EXT_USED') || '');
-  if (getSetting_('EM_DIRTY', '1') !== '1' && !extChanged) return false;
+  if (getSetting_('EM_DIRTY', '1') !== '1') return false;
   writeEmSheets_();
   return true;
-}
-
-/** Short fingerprint of the other systems' numbers (week + values + which sources are not updated yet). */
-function emExtHash_(ext) {
-  if (!ext) return '';
-  const str = JSON.stringify([ext.from, ext.rows, ext.stale]);
-  let h = 5381;
-  for (let k = 0; k < str.length; k++) h = ((h * 33) ^ str.charCodeAt(k)) >>> 0;
-  return ext.from + ':' + h.toString(36) + ':' + str.length;
 }
 
 function emSheet_(ss, name) {
@@ -618,20 +754,26 @@ function emFmt_(fn) { try { fn(); } catch (e) { /* ignore formatting problems */
 
 function emCell_(v) { return v === 'N/A' || v === '' || v == null ? (v == null ? '' : v) : isFinite(Number(v)) ? Number(v) : String(v); }
 
-/** One row of the main tab, in EM_HEAD order. D2C people: Work Completion / On Time = their D2C FMS numbers. */
+/** WC / WOT of one system for the sheet: blank = the system does not apply to this person, N/A = no task in the period. */
+function emSysCells_(x, k) {
+  if ((x.systems || []).indexOf(k) < 0) return ['', ''];
+  const s = x.sys[k];
+  return [emCell_(s.wc), emCell_(s.wc === 'N/A' ? 'N/A' : s.wot)];
+}
+
+/** One row of the main tab, in EM_HEAD order. */
 function emRowValues_(x) {
-  const noCl = x.wc === '' || x.wc == null;
-  return [x.empId, x.name, x.location, emCell_(x.final), emCell_(x.assigned), emCell_(x.completed),
-    emCell_(noCl ? x.other.d2c.wc : x.wc), emCell_(noCl ? x.other.d2c.wot : x.wot), emCell_(x.delAvg), emCell_(x.fms)];
+  let v = [x.empId, x.name, x.location, emCell_(x.final), emCell_(x.fms), emCell_(x.delAvg), emCell_(x.assigned), emCell_(x.completed), x.icon || ''];
+  EM_SYS.forEach(function (k) { v = v.concat(emSysCells_(x, k)); });
+  return v;
 }
 
 function emWriteMain_(ss, name, r, live) {
   const sh = emSheet_(ss, name);
   const P = r.period, W = EM_HEAD.length;
   const title = 'EM Score — ' + P.title + ' (' + fmtShortY_(P.from) + ' – ' + fmtShortY_(P.to) + ')' + (live ? '  ·  LIVE from ZV Task Hub' : '');
-  const src = r.ext ? (r.ext.error && !r.ext.at ? '  ·  Factory / ALCO / D2C / Hiring / Firing NOT available: ' + r.ext.error : (r.ext.stale && r.ext.stale.length ? '  ·  not yet updated in the original: ' + r.ext.stale.join(', ') : ''))
-    : '  ·  Factory / ALCO / D2C / Hiring / Firing: only in Last Week';
-  const note = 'Final Score = PC Checklist × 80% + Delegation × 20%  ·  0 = best, −100 = worst  ·  Tasks Completed = done on time  ·  late work (after the planned date / time) is not "on time"  ·  purple EmpID = manually corrected (see "EM Corrections")  ·  updated ' + r.generatedAt + src +
+  const src = r.fms && r.fms.failed.length ? '  ·  FMS sheet not read: ' + r.fms.failed.join(' · ') : '';
+  const note = 'Final Score = FMS (average of the person\'s systems) × 80% + Delegation × 20%  ·  Monday–Saturday  ·  0 = best, −100 = worst  ·  Tasks Completed = done on time  ·  late work (after the planned date / time) is not "on time"  ·  purple EmpID = manually corrected (see "EM Corrections")  ·  updated ' + r.generatedAt + src +
     (live ? '  ·  do not type here — this sheet is rewritten automatically; make changes in the app' : '');
   sh.getRange(1, 1, 2, 1).setValues([[title], [note]]);
   sh.getRange(4, 1, 1, W).setValues([EM_HEAD]);
@@ -654,40 +796,41 @@ function emWriteMain_(ss, name, r, live) {
     const body = sh.getRange(5, 1, values.length, W);
     body.setHorizontalAlignment('center');
     sh.getRange(5, 2, values.length, 1).setHorizontalAlignment('left');
-    sh.getRange(5, 4, values.length, 7).setNumberFormat('0.00');
-    sh.getRange(5, 5, values.length, 2).setNumberFormat('0');
+    sh.getRange(5, 4, values.length, 3).setNumberFormat('0.00');
+    sh.getRange(5, 7, values.length, 2).setNumberFormat('0');
+    sh.getRange(5, 10, values.length, 10).setNumberFormat('0.00');
     const bg = [], fc = [];
     values.forEach(function (v, i) {
       if (kinds[i] === 'gap') { bg.push(EM_HEAD.map(function () { return '#DDE7F0'; })); fc.push(EM_HEAD.map(function () { return '#000000'; })); return; }
       const f = v[3];
       const band = typeof f !== 'number' ? '#F5F5F5' : f >= 0 ? '#E8F5E9' : f > -20 ? '#FFF8E1' : '#FFEBEE';
       bg.push(v.map(function (_, j) { return j === 3 ? band : j === 0 && kinds[i] === 'adj' ? '#E1BEE7' : '#FFFFFF'; }));
-      fc.push(v.map(function (c, j) { return j >= 3 && typeof c === 'number' && c < 0 && j !== 4 && j !== 5 ? '#C62828' : j === 3 && c === 0 ? '#2E7D32' : '#212121'; }));
+      fc.push(v.map(function (c, j) { return EM_HEAD_SCORE.indexOf(j) >= 0 && typeof c === 'number' && c < 0 ? '#C62828' : j === 3 && c === 0 ? '#2E7D32' : '#212121'; }));
     });
     body.setBackgrounds(bg);
     body.setFontColors(fc);
     sh.getRange(5, 4, values.length, 1).setFontWeight('bold');
-    [90, 190, 120, 95, 105, 105, 105, 105, 95, 105].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+    [80, 180, 115, 90, 90, 95, 95, 95, 70, 85, 85, 75, 75, 75, 75, 75, 75, 90, 90].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
   });
 }
 
+/** Every period × every person × every system: counts, WC, WOT, score. */
 function emWriteDetail_(ss, results) {
   const sh = emSheet_(ss, EM_TABS.detail);
-  const head = ['Period', 'From', 'To', 'EmpID', 'Name', 'Location', 'Checklist from',
-    'Checklist Assigned', 'Checklist Completed', 'Checklist On Time', 'Checklist Work Completion', 'Checklist Done On Time',
-    'D2C Work Completion', 'D2C Done On Time', 'Hiring Work Completion', 'Hiring Done On Time', 'Firing Work Completion', 'Firing Done On Time', 'Average (FMS) 80%',
-    'Delegation Assigned', 'Delegation Completed', 'Delegation On Time', 'Delegation Work Completion', 'Delegation Done On Time', 'Average (Delegation) 20%',
-    'Final Score', 'Manual corrections'];
+  let head = ['Period', 'From', 'To', 'EmpID', 'Name', 'Location'];
+  EM_SYS.forEach(function (k) { const n = EM_SYS_NAME[k]; head = head.concat([n + ' Assigned', n + ' Completed', n + ' On Time', n + ' WC', n + ' WOT', n + ' Score']); });
+  head = head.concat(['FMS (80%)', 'Delegation (20%)', 'Final Score', 'Manual corrections']);
   sh.getRange(1, 1, 1, head.length).setValues([head]);
   const values = [];
-  ['last', 'week', 'month'].forEach(function (k) {
+  EM_PERIODS.forEach(function (k) {
     const r = results[k];
     r.rows.forEach(function (x) {
-      values.push([r.period.title, r.period.from, r.period.to, x.empId, x.name, x.location, x.cl.src === 'original' ? 'Original dashboard' : x.cl.src === 'both' ? 'App + original' : 'App',
-        x.cl.assigned, x.cl.completed, x.cl.onTime, emCell_(x.wc), emCell_(x.wot),
-        emCell_(x.other.d2c.wc), emCell_(x.other.d2c.wot), emCell_(x.other.hiring.wc), emCell_(x.other.hiring.wot), emCell_(x.other.firing.wc), emCell_(x.other.firing.wot), emCell_(x.fms),
-        x.del.assigned, x.del.completed, x.del.onTime, emCell_(x.del.wc), emCell_(x.del.wot), emCell_(x.delAvg),
-        emCell_(x.final), (x.adj || []).length || '']);
+      let v = [r.period.title, r.period.from, r.period.to, x.empId, x.name, x.location];
+      EM_SYS.forEach(function (k2) {
+        const s = x.sys[k2], on = (x.systems || []).indexOf(k2) >= 0;
+        v = v.concat(on ? [s.assigned, s.completed, s.onTime, emCell_(s.wc), emCell_(s.wc === 'N/A' ? 'N/A' : s.wot), emCell_(s.score)] : ['', '', '', '', '', '']);
+      });
+      values.push(v.concat([emCell_(x.fms), emCell_(x.delAvg), emCell_(x.final), (x.adj || []).length || '']));
     });
   });
   if (values.length) sh.getRange(2, 1, values.length, head.length).setValues(values);
@@ -702,7 +845,7 @@ function emWriteAdjust_(ss, adj) {
   const head = ['Date', 'EmpID', 'Name', 'System', 'Assigned +/−', 'Completed +/−', 'On time +/−', 'Reason', 'Changed at', 'By', 'ID'];
   sh.getRange(1, 1, 1, head.length).setValues([head]);
   const vals = adj.slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; }).map(function (a) {
-    return [a.date, a.empId, a.name, a.sys === 'cl' ? 'PC Checklist' : 'Delegation', a.dA, a.dC, a.dT, a.reason, a.at, a.by, a.id];
+    return [a.date, a.empId, a.name, EM_SYS_NAME[a.sys] || a.sys, a.dA, a.dC, a.dT, a.reason, a.at, a.by, a.id];
   });
   if (vals.length) sh.getRange(2, 1, vals.length, head.length).setValues(vals);
   else sh.getRange(2, 1).setValue('No manual corrections.');
@@ -715,29 +858,32 @@ function emWriteAbout_(ss) {
     ['ZV Steels — EM Score (live)'],
     ['Written automatically by ZV Task Hub. Changes made here are overwritten — correct data in the app.'],
     [''],
-    ['SAME METHOD AS THE ORIGINAL "EM Scoring Dashboard → Dashboard (weekly)"'],
+    ['HOW EACH SYSTEM IS SCORED  (systems: PC Checklist, D2C FMS, Hiring & Induction, Firing FMS, Delegation)'],
     ['Work Completion = ROUND(tasks completed ÷ tasks planned × 100 − 100, 2)'],
     ['Work Done On Time = ROUND(tasks done at / before the planned date AND time ÷ tasks completed × 100 − 100, 2)  (N/A when nothing was done)'],
-    ['Average (FMS) (80%) = (sum of Work Completion + Work Done On Time of every FMS system) ÷ 2   (systems: Checklist, D2C FMS, Hiring & Induction, Firing FMS)'],
-    ['Average (Delegation) (20%) = (Delegation Work Completion + Work Done On Time) ÷ 2   (same method as the checklist)'],
-    ['Final Score = Average (FMS) × 80% + Average (Delegation) × 20%  ·  only one of them → that one  ·  location "Delegation" → Delegation only'],
-    ['Sheet columns: "PC Checklist" = Average (FMS) 80%, "Delegation" = Average (Delegation) 20%; Work Completion / On Time = checklist (D2C people: D2C FMS). Every system separately: "EM Score Detail".'],
-    ['Number of Tasks Assigned = tasks planned · Number of Tasks Completed = tasks done ON TIME (exactly like the original)'],
+    ['System score = (Work Completion + Work Done On Time) ÷ 2   (an N/A on-time counts as 0, so nothing done = −50)'],
+    ['FMS (80%) = AVERAGE of the person’s FMS system scores (PC Checklist, D2C, Hiring, Firing — the ones with tasks in that period)'],
+    ['Delegation (20%) = the Delegation system score'],
+    ['Final Score = FMS × 80% + Delegation × 20%  ·  only one of them → that one  ·  location Delegation / AI Automation → Delegation only'],
+    ['Columns: Final Score · FMS (80%) · Delegation (20%) · tasks · Status · then Work Completion (WC) / Work Done On Time (WOT) of every system. Blank = the system does not apply to that person; N/A = no task in the period. Counts of every system: "EM Score Detail".'],
+    ['Number of Tasks Assigned = tasks planned · Number of Tasks Completed = tasks done ON TIME (summed over the FMS systems)'],
     ['Status: No Tasks · ✓ everything on time · ! some late / not done · ✗ nothing on time'],
     ['0 = best, −100 = worst. N/A = no task in that period.'],
     [''],
-    ['WHICH WEEK'],
-    ['Last Week = Monday – Sunday of the previous week (planned Monday 00:00 … before Sunday 00:00, done before Sunday 00:00 — like the original). This is the official weekly score; it does not change any more after the week.'],
-    ['This Week = Monday – today, live (same columns). A task due today counts once it is done. On Monday it becomes "Last Week".'],
+    ['WHICH DAYS'],
+    ['Monday – Saturday only. A task planned on a Sunday is not counted (D2C steps planned on a Sunday or holiday are moved to the next working day first, as in the D2C sheets).'],
+    ['Last Week = Monday – Saturday of the previous week (planned and done before Sunday 00:00). This is the official weekly score; it does not change any more after the week.'],
+    ['This Week = Monday – today, live. A task due today counts once it is done. On Monday it becomes "Last Week".'],
     ['This Month = 1st – today, live.'],
+    ['Last Month = the whole previous month (1st – last day).'],
     [''],
     ['WHERE THE NUMBERS COME FROM'],
-    ['Office PC Checklist + Delegation: this app (every task, every minute).'],
-    ['Factory / ALCO Office / ALCO Factory checklists, D2C FMS, Hiring & Induction, Firing FMS: read (never changed) from the original EM Scoring Dashboard — Last Week only, because those sheets calculate last week only.'],
+    ['PC Checklist (Office, Factory, ALCO Office, ALCO Factory) + Delegation: this app (every task, every minute).'],
+    ['D2C FMS (Veena, Tabassum, Sarika), Hiring & Induction, Firing FMS (Tasneem): every step of their FMS Google Sheets, read (never changed) every 10 minutes.'],
     ['Manual corrections are listed in "EM Corrections" with the reason; the EmpID cell of a corrected person is purple.'],
     [''],
-    ['Tabs: EM Score (Last Week) · EM Score (This Week) · EM Score (This Month) · EM Score Detail · EM Corrections'],
+    ['Tabs: EM Score (Last Week) · EM Score (This Week) · EM Score (This Month) · EM Score (Last Month) · EM Score Detail · EM Corrections'],
   ];
   sh.getRange(1, 1, lines.length, 1).setValues(lines);
-  emFmt_(function () { sh.getRange(1, 1).setFontWeight('bold').setFontSize(14); [4, 15, 20].forEach(function (r) { sh.getRange(r, 1).setFontWeight('bold'); }); sh.setColumnWidth(1, 1100); });
+  emFmt_(function () { sh.getRange(1, 1).setFontWeight('bold').setFontSize(14); [4, 16, 23].forEach(function (r) { sh.getRange(r, 1).setFontWeight('bold'); }); sh.setColumnWidth(1, 1100); });
 }
