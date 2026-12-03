@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <?!= include_('Styles'); ?>
+  <style>
+    body{background:#F4F6FB}
+    .eh{background:#1976D2;color:#fff;padding:22px 18px 64px;box-shadow:0 2px 4px rgba(0,0,0,.14)}
+    .eh-in,.eb{max-width:720px;margin:0 auto}
+    .eh h1{margin:14px 0 2px;font-size:24px;font-weight:500}
+    .eh p{margin:0;color:rgba(255,255,255,.85)}
+    .eb{padding:0 14px 60px;margin-top:-48px}
+    .kp{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px}
+    .kp .card{padding:14px;text-align:center}
+    .kp .v{font-size:22px;font-weight:650}
+    .kp .l{font-size:12px;color:var(--muted)}
+    .et{display:flex;gap:6px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:14px}
+    .et button{flex:1;border:0;background:transparent;padding:10px;border-radius:9px;font-weight:700;color:var(--muted);cursor:pointer}
+    .et button{font-weight:500}.et button.on{background:var(--hover);color:var(--ink)}
+    .card{background:#fff;border:1px solid var(--line);border-radius:12px}
+    .tc{padding:16px;margin-bottom:10px;display:flex;flex-direction:column;gap:10px;border-left:3px solid var(--line)}
+    .tc.red{border-left-color:var(--red)} .tc.amber{border-left-color:#F59E0B} .tc.acc{border-left-color:#6366F1} .tc.teal{border-left-color:#0D9488}
+    .tc .t{font-weight:600;font-size:15px;white-space:pre-line;word-break:break-word}
+    .tc .m{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:var(--muted)}
+    .ok-big{width:56px;height:56px;border-radius:50%;background:var(--green-soft);color:var(--green);display:grid;place-items:center;margin:0 auto 10px}
+    .ok-big svg{width:32px;height:32px}
+  </style>
+</head>
+<body data-mod="del">
+  <div id="app"><div class="boot"><div class="spinner"></div><div class="boot-t">Loading your tasks…</div></div></div>
+  <div id="modal-root"></div>
+  <div id="toast-root"></div>
+<script>
+const EMP = <?= empId ?>, KEY = <?= key ?>;
+const st = { d: null, tab: 'del' };
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const dnum = ymd => { const [y, m, d] = ymd.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / 864e5); };
+const fmtD = ymd => ymd ? new Date(ymd.slice(0, 10) + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '—';
+const ic = p => `<svg class="i" viewBox="0 0 24 24">${p}</svg>`;
+const I = { check: '<path d="M20 6 9 17l-5-5"/>', cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>', up: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/>', x: '<path d="M18 6 6 18M6 6l12 12"/>', file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>', alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>' };
+function rel(ymd) {
+  const n = dnum(ymd) - dnum(st.d.today);
+  if (n < 0) return { t: (-n) + (n === -1 ? ' day' : ' days') + ' overdue', c: 'red', n };
+  if (n === 0) return { t: 'Due today', c: 'amber', n };
+  if (n === 1) return { t: 'Due tomorrow', c: 'amber', n };
+  return { t: 'Due in ' + n + ' days', c: n === 2 ? 'acc' : 'gray', n };
+}
+function toast(msg, err) { const el = document.createElement('div'); el.className = 'toast ' + (err ? 'err' : 'ok'); el.innerHTML = ic(err ? I.alert : I.check) + '<span>' + esc(msg) + '</span>'; $('#toast-root').appendChild(el); setTimeout(() => el.remove(), err ? 5000 : 2600); }
+function call(fn, ...a) { return new Promise((res, rej) => google.script.run.withSuccessHandler(res).withFailureHandler(e => rej(new Error(String(e.message || e).replace(/^(Exception|Error):\s*/i, ''))))[fn](EMP, KEY, ...a)); }
+
+async function load() {
+  try { st.d = await call('api_emp_get'); draw(); }
+  catch (e) { $('#app').innerHTML = `<div class="boot"><div class="ok-big" style="background:var(--red-soft);color:var(--red)">${ic(I.alert)}</div><b>${esc(e.message)}</b></div>`; }
+}
+
+function draw() {
+  const d = st.d, today = d.today;
+  const clDue = d.checklist.filter(c => c.due <= today), clUp = d.checklist.filter(c => c.due > today);
+  const over = d.delegation.filter(t => t.planned < today).length + clDue.filter(c => c.due < today).length;
+  const first = d.me.name.split(/\s+/)[0];
+  $('#app').innerHTML = `
+  <div class="eh"><div class="eh-in">
+    <div class="brand"><span class="logo">${ic(I.check)}</span><div>${esc(d.org)}<small>Task Hub</small></div></div>
+    <h1>Hello ${esc(first)} 👋</h1><p>${new Date(today + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })} · finish your tasks on time to keep your score strong.</p>
+  </div></div>
+  <div class="eb">
+    <div class="kp">
+      <div class="card"><div class="v">${d.delegation.length}</div><div class="l">Delegation</div></div>
+      <div class="card"><div class="v">${clDue.length}</div><div class="l">Checklist today</div></div>
+      <div class="card"><div class="v" style="color:${over ? 'var(--red)' : 'var(--green)'}">${over}</div><div class="l">Overdue</div></div>
+    </div>
+    <div class="et"><button data-t="del" class="${st.tab === 'del' ? 'on' : ''}">Delegation (${d.delegation.length})</button><button data-t="cl" class="${st.tab === 'cl' ? 'on' : ''}">Checklist (${clDue.length})</button><button data-t="done" class="${st.tab === 'done' ? 'on' : ''}">Done</button></div>
+    <div id="list"></div>
+  </div>`;
+  document.querySelectorAll('.et button').forEach(b => b.onclick = () => { st.tab = b.dataset.t; draw(); });
+  const L = $('#list');
+  if (st.tab === 'del') {
+    L.innerHTML = d.delegation.length ? d.delegation.map(t => { const r = rel(t.planned); return `<div class="card tc ${r.c}"><div class="t">${esc(t.task)}</div><div class="m">${ic(I.cal)} ${fmtD(t.planned)} <span class="chip ${r.c}">${r.t}</span>${t.rev ? `<span class="chip violet">Revised</span>` : ''}</div><button class="btn primary block" data-done="del" data-id="${t.id}">${ic(I.check)} Mark as done</button></div>`; }).join('') : empty('No pending delegation tasks', 'Great job — you are all caught up! 🎉');
+  } else if (st.tab === 'cl') {
+    L.innerHTML = (clDue.length ? clDue.map(c => { const r = rel(c.due); return `<div class="card tc ${c.due < today ? 'red' : 'teal'}"><div class="t">${esc(c.task)}</div><div class="m">${ic(I.cal)} ${fmtD(c.due)} <span class="chip ${r.c}">${r.t}</span></div><button class="btn primary block" data-done="cl" data-id="${c.id}">${ic(I.check)} Mark as done</button></div>`; }).join('') : empty('Checklist complete for today', 'Nothing pending right now. ✅'))
+      + (clUp.length ? `<div class="sec-t mt24">Coming up</div>` + clUp.map(c => `<div class="card tc"><div class="t" style="font-weight:500">${esc(c.task)}</div><div class="m">${ic(I.cal)} ${fmtD(c.due)}</div></div>`).join('') : '');
+  } else {
+    const done = d.doneRecent.slice().sort((a, b) => String(b.completed || b.actual).localeCompare(String(a.completed || a.actual)));
+    L.innerHTML = done.length ? done.map(t => `<div class="card tc teal"><div class="t" style="font-weight:500">${esc(t.task)}</div><div class="m">Done ${esc(String(t.completed || t.actual).slice(0, 16))} ${t.onTime === 'Yes' ? '<span class="chip green">On time</span>' : `<span class="chip amber">${t.delay} day(s) late</span>`}</div></div>`).join('') : empty('Nothing completed in the last 14 days', '');
+  }
+  L.querySelectorAll('[data-done]').forEach(b => b.onclick = () => openDone(b.dataset.done, b.dataset.id));
+}
+const empty = (t, s) => `<div class="card empty"><div class="ok-big">${ic(I.check)}</div><b>${t}</b>${s}</div>`;
+
+function openDone(type, id) {
+  const item = type === 'del' ? st.d.delegation.find(t => t.id === id) : st.d.checklist.find(c => c.id === id);
+  $('#modal-root').innerHTML = `<div class="ov"><div class="mdl">
+    <div class="mdl-h"><div><h3>Mark as done</h3><p>Completion time is saved as now.</p></div><button class="icon-btn" id="mx">${ic(I.x)}</button></div>
+    <div class="mdl-b form"><div class="quote">${esc(item.task)}</div>
+      <label class="drop" id="drop"><input type="file" accept="image/*,application/pdf" id="pf"><div id="dIn">${ic(I.up)}<div class="b mt8" style="color:var(--ink)">Attach screenshot / proof <span class="faint" style="font-weight:500">(optional)</span></div><div style="font-size:12px">Image or PDF · max 10 MB</div></div></label>
+      <div class="field"><label>Note <span class="faint">(optional)</span></label><textarea class="inp" id="rm" style="min-height:70px" placeholder="Anything to tell your manager…"></textarea></div></div>
+    <div class="mdl-f"><button class="btn" id="mc">Cancel</button><button class="btn primary" id="go">${ic(I.check)} Confirm done</button></div></div></div>`;
+  const close = () => $('#modal-root').innerHTML = '';
+  $('#mx').onclick = $('#mc').onclick = close;
+  $('#pf').onchange = () => { const f = $('#pf').files[0]; if (!f) return; $('#dIn').innerHTML = `<div class="pv">${/^image\//.test(f.type) ? `<img src="${URL.createObjectURL(f)}">` : ic(I.file)}<div><b>${esc(f.name)}</b><div class="muted" style="font-size:12px">${(f.size / 1048576).toFixed(2)} MB · tap to change</div></div></div>`; };
+  $('#go').onclick = async () => {
+    const b = $('#go'); b.disabled = true; b.textContent = 'Saving…';
+    try {
+      const proof = await prep($('#pf').files[0]);
+      await call('api_emp_done', { type, id, remarks: $('#rm').value, proof });
+      $('#modal-root').innerHTML = `<div class="ov"><div class="mdl"><div class="mdl-b" style="text-align:center;padding:34px 22px"><div class="ok-big">${ic(I.check)}</div><h3 style="margin:6px 0">Marked as done ✅</h3><div class="muted">Thank you! It's recorded with today's date.</div><button class="btn primary mt24" id="ok">Continue</button></div></div></div>`;
+      $('#ok').onclick = () => { close(); load(); };
+    } catch (e) { toast(e.message, true); b.disabled = false; b.innerHTML = ic(I.check) + ' Confirm done'; }
+  };
+}
+async function prep(file) {
+  if (!file) return null;
+  const b64 = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(f); });
+  if (file.type === 'application/pdf') { if (file.size > 10e6) throw new Error('PDF must be under 10 MB.'); return { name: file.name, mime: file.type, data: await b64(file) }; }
+  if (!/^image\//.test(file.type)) throw new Error('Please attach an image or PDF.');
+  try {
+    const url = URL.createObjectURL(file);
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+    return { name: file.name, mime: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.82).split(',')[1] };
+  } catch (e) { if (file.size > 10e6) throw new Error('Image must be under 10 MB.'); return { name: file.name, mime: file.type, data: await b64(file) }; }
+}
+load();
+</script>
+</body>
+</html>

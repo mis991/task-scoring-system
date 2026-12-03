@@ -1,0 +1,1482 @@
+<script>
+/* =====================================================================
+ * ZV Task Hub — app (Material look of the old apps, open access)
+ *   Delegation   → blue, tabs: Add New Task · Follow Up · All Pending Tasks · Completed · Dashboard
+ *   PC Checklist → orange Looker-style table with Name / Department / Date filters
+ * ===================================================================== */
+const S = {
+  token: 'open', data: null, route: 'del/pending', prevMod: 'del',
+  last: { del: 'del/pending', cl: 'cl/list', em: 'em/last', set: 'set/employees' },
+  f: { dName: '', dTask: '', fName: '', fTask: '', cQ: '', cOn: 'all', clName: '', clDept: '', clRange: 'today', clStat: 'pending', clQ: '', clPage: 0,
+       schName: '', schDept: '', schFreq: '', schQ: '', hName: '', hDept: '', hRes: 'done', hQ: '', empQ: '', schShow: 'live' },
+};
+const TK = 'zvth';
+
+/* ---------------- utils ---------------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+const TODAY = () => S.data.today;
+const dnum = ymd => { const [y, m, d] = ymd.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / 864e5); };
+const addD = (ymd, n) => new Date((dnum(ymd) + n) * 864e5).toISOString().slice(0, 10);
+const dmy = ymd => ymd ? ymd.slice(8, 10) + '/' + ymd.slice(5, 7) + '/' + ymd.slice(0, 4) : '—';
+const fmtD = (ymd, o) => ymd ? new Date(ymd.slice(0, 10) + 'T12:00:00Z').toLocaleDateString('en-GB', Object.assign({ day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }, o || {})) : '—';
+const fmtDT = s => s ? dmy(s.slice(0, 10)) + ' ' + s.slice(11, 16) : '—';
+const lkDate = ymd => ymd ? new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '—';
+// planned time of a checklist item, 12-hour like the old sheet (Office 11:30 PM, Factory 10:59 PM)
+const clTime = p => { const m = /(\d{2}):(\d{2})$/.exec(String(p || '')); if (!m) return '11:30 PM'; const h = +m[1]; return ((h % 12) || 12) + ':' + m[2] + (h < 12 ? ' AM' : ' PM'); };
+const wdName = (ymd, len) => new Date(ymd + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: len || 'long', timeZone: 'UTC' });
+const weekStart = ymd => addD(ymd, -((new Date(ymd + 'T12:00:00Z').getUTCDay() + 6) % 7));
+const endOfMonth = ymd => { const [y, m] = ymd.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
+const norm = s => String(s || '').toLowerCase();
+// smart search: case-insensitive, extra spaces ignored, every word must match (any order)
+const has = (hay, q) => { const h = norm(hay).replace(/\s+/g, ' '); return norm(q).trim().split(/\s+/).filter(Boolean).every(w => h.includes(w)); };
+const personHay = (id, fb) => { const e = empById(id) || {}; return [e.Name, e.DelegationName, e.ChecklistName, e.Email, e.Phone, e.EmpID, e.Department, fb].join(' '); };
+const uniq = a => Array.from(new Set(a.filter(Boolean))).sort((x, y) => x.localeCompare(y));
+function rel(ymd) {
+  const n = dnum(ymd) - dnum(TODAY());
+  if (n < 0) return { t: (-n) + (n === -1 ? ' day' : ' days') + ' overdue', c: 'red', n };
+  if (n === 0) return { t: 'Due today', c: 'amber', n };
+  if (n === 1) return { t: 'Tomorrow', c: 'amber', n };
+  return { t: 'In ' + n + ' days', c: n === 2 ? 'acc' : 'gray', n };
+}
+const COLORS = ['#1976D2', '#00897B', '#7B1FA2', '#F57C00', '#C2185B', '#5D4037', '#388E3C', '#0288D1', '#512DA8', '#E64A19'];
+function initials(n) { const p = String(n || '?').replace(/\(.*?\)/g, '').trim().split(/\s+/); return ((p[0] || '?')[0] + (p.length > 1 ? p[p.length - 1][0] : '')).toUpperCase(); }
+function avatar(n, size) { let h = 0; for (const ch of String(n)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; const st = size ? `;width:${size}px;height:${size}px;font-size:${Math.round(size / 2.5)}px` : ''; return `<span class="avatar" style="background:${COLORS[h % COLORS.length]}${st}">${esc(initials(n))}</span>`; }
+const empById = id => (S.data.employees || []).find(e => String(e.EmpID) === String(id));
+const empName = (id, fb) => (empById(id) || {}).Name || fb || id;
+const clName = (id, fb) => { const e = empById(id) || {}; return e.ChecklistName || e.Name || fb || id; };
+const FREQ = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', N: 'Monthly (weekday)', Q: 'Quarterly', Y: 'Yearly' };
+const WD = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+const IC = {
+  download: '<path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/>', plus: '<path d="M12 5v14M5 12h14"/>', check: '<path d="M20 6 9 17l-5-5"/>', clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  rev: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>', taskadd: '<path d="M21 12a9 9 0 1 1-6.2-8.6"/><path d="m8 11 3 3 9-9"/><path d="M18 15v6M15 18h6"/>',
+  clip: '<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1"/><circle cx="15.5" cy="16.5" r="3.5" fill="#fff"/><path d="M15.5 15v1.6l1 .8"/>',
+  done: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>', chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>', repeat: '<path d="m17 1 4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>', search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  user: '<circle cx="10" cy="8" r="4"/><path d="M2 21v-1a7 7 0 0 1 11-5.7"/><circle cx="17.5" cy="17.5" r="3.5"/><path d="m22 22-2-2"/>',
+  gear: '<path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.7l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.7v-.5a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+  cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>', mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 6-10 7L2 6"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>', left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', back: '<path d="M19 12H5M12 19l-7-7 7-7"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>', alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/>',
+  send: '<path d="M3 20.5 21 12 3 3.5 5 12z"/><path d="M5 12h8"/>', upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5M12 3v12"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>', trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+  pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>', play: '<path d="m6 3 14 9-14 9z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>', sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', down: '<path d="m6 9 6 6 6-6"/>', up: '<path d="m18 15-6-6-6 6"/>', undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-4"/>',
+};
+const ic = (n, cls) => `<svg class="i ${cls || ''}" viewBox="0 0 24 24">${IC[n] || ''}</svg>`;
+
+function toast(msg, type) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + (type || 'ok');
+  el.innerHTML = (type === 'err' ? ic('alert') : ic('check')) + '<span>' + esc(msg) + '</span>';
+  $('#toast-root').appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = '.3s'; setTimeout(() => el.remove(), 300); }, type === 'err' ? 5200 : 2600);
+}
+
+/* ---------------- server bridge ---------------- */
+const gs = (fn, ...args) => new Promise((res, rej) => google.script.run.withSuccessHandler(res).withFailureHandler(rej)[fn](...args));
+async function api(fn, ...args) {
+  try { return await gs(fn, S.token, ...args); }
+  catch (e) { throw new Error(String((e && e.message) || e).replace(/^(Exception|Error):\s*/i, '')); }
+}
+async function busy(btn, fn) {
+  const old = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner" style="width:16px;height:16px;border-width:2px;border-color:rgba(255,255,255,.4);border-top-color:currentColor"></span>'; }
+  try { return await fn(); }
+  catch (e) { toast(e.message || String(e), 'err'); throw e; }
+  finally { if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = old; } }
+}
+const quiet = p => p.catch(() => {});
+
+/* ---------------- dialogs ---------------- */
+function modal(html, opts) {
+  closeModal();
+  const ov = document.createElement('div');
+  ov.className = 'ov';
+  ov.innerHTML = `<div class="mdl ${opts && opts.wide ? 'wide' : ''}" role="dialog" aria-modal="true">${html}</div>`;
+  ov.addEventListener('mousedown', e => { if (e.target === ov) closeModal(); });
+  $('#modal-root').appendChild(ov);
+  const f = ov.querySelector('[autofocus]'); if (f) setTimeout(() => f.focus(), 40);
+  return ov;
+}
+function closeModal() { $('#modal-root').innerHTML = ''; }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+const mHead = (t, p) => `<div class="mdl-h"><div><h3>${t}</h3>${p ? `<p>${p}</p>` : ''}</div><button class="icon-btn" data-act="close">${ic('x')}</button></div>`;
+function confirmBox(title, html, okLabel, danger) {
+  return new Promise(resolve => {
+    const ov = modal(mHead(esc(title)) + `<div class="mdl-b">${html}</div><div class="mdl-f"><button class="btn ghost" data-x="no">Cancel</button><button class="btn ${danger ? 'o red' : 'c'}" data-x="yes">${esc(okLabel || 'Confirm')}</button></div>`);
+    ov.addEventListener('click', e => { const b = e.target.closest('[data-x],[data-act="close"]'); if (!b) return; closeModal(); resolve(b.dataset.x === 'yes'); });
+  });
+}
+
+/* asks for a reason (required when the change affects the EM Score) — resolves the text, or null on Cancel */
+function reasonBox(title, html, okLabel, required, danger) {
+  return new Promise(resolve => {
+    const ov = modal(mHead(esc(title)) + `<div class="mdl-b">${html}<div class="field" style="margin-top:14px"><label>Reason ${required ? '* <span class="muted" style="font-weight:400">(changes the EM Score)</span>' : '<span class="muted" style="font-weight:400">(optional)</span>'}</label><textarea class="inp" id="rbTxt" rows="2" maxlength="300" placeholder="${required ? 'e.g. wrong date entered, task given by mistake…' : 'Why?'}" autofocus></textarea></div></div><div class="mdl-f"><button class="btn ghost" data-x="no">Cancel</button><button class="btn ${danger ? 'o red' : 'c'}" data-x="yes">${esc(okLabel)}</button></div>`);
+    ov.addEventListener('click', e => {
+      const b = e.target.closest('[data-x],[data-act="close"]'); if (!b) return;
+      if (b.dataset.x !== 'yes') { closeModal(); return resolve(null); }
+      const v = $('#rbTxt').value.trim();
+      if (required && v.length < 3) { toast('Please write a reason.', 'err'); $('#rbTxt').focus(); return; }
+      closeModal(); resolve(v);
+    });
+  });
+}
+
+/*
+ * Reminder picker: every person with a tick box, expandable to their tasks.
+ *   Toggle at the top:  "Due tasks only" (overdue + today, default)  ·  "All tasks" (due + every remaining pending task)
+ *   Awareness: a task whose reminder already REALLY went (not a test copy) shows a green "✓ reminded <date>" tag;
+ *   people reminded TODAY are listed under their own heading. "Skip already reminded today" (on by default) unticks
+ *   those — it is only a suggestion: tick them again and they get one more email.
+ * Resolves the ticked task ids, or null on Cancel.  items = [{ id, empId, name, task, due, sentAt }]
+ */
+function pickBox(title, items, okLabel) {
+  return new Promise(resolve => {
+    const today = TODAY(), quota = S.data.mail.quota;
+    const isDue = t => t.due <= today;
+    const sentToday = t => !!t.sentAt && t.sentAt.slice(0, 10) === today;
+    const fmtSent = t => dmy(t.sentAt.slice(0, 10)) + ' · ' + t.sentAt.slice(11, 16);
+    const groups = {};
+    items.forEach(t => { (groups[t.empId] = groups[t.empId] || { empId: t.empId, name: (empById(t.empId) || {}).Name || t.name, list: [] }).list.push(t); });
+    const people = Object.values(groups).sort((a, b) => a.name.localeCompare(b.name));
+    people.forEach(p => p.list.sort((a, b) => a.due.localeCompare(b.due)));
+    let scope = items.some(isDue) ? 'due' : 'all', skip = true;
+    const inScope = t => scope === 'all' || isDue(t);
+    const on = new Set(), open = new Set();
+    const reset = () => { on.clear(); items.forEach(t => { if (inScope(t) && !(skip && sentToday(t))) on.add(t.id); }); };
+    reset();
+    const nDue = items.filter(isDue).length;
+    const ov = modal(mHead(esc(title), 'Each ticked person gets ONE email with all their ticked tasks. Untick anyone who should NOT get a reminder; click a name to see or untick single tasks.') + `
+      <div class="mdl-b" style="padding-top:8px">
+        <div class="pk-scope"><div class="seg sm" id="pkScope">
+          <button type="button" data-scope="due" title="Overdue + due today">Due tasks only <span class="num">${nDue}</span></button>
+          <button type="button" data-scope="all" title="Due + every remaining pending task">All tasks <span class="num">${items.length}</span></button></div>
+          <label class="pk-skip" title="Only a suggestion — you can still tick them"><input type="checkbox" id="pkSkip" checked> Skip tasks already reminded today <span class="num" id="pkSkipN"></span></label></div>
+        <div class="pk-top"><div class="inp-ic" style="flex:1">${ic('search')}<input class="inp outl" id="pkQ" placeholder="Search name"></div>
+          <button class="btn ghost sm" data-pk="all">Tick all</button><button class="btn ghost sm" data-pk="none">Untick all</button></div>
+        <div class="pk-list" id="pkL"></div>
+      </div>
+      <div class="mdl-f" style="justify-content:space-between"><div class="muted" id="pkSum" style="font-size:13px"></div><div style="display:flex;gap:8px"><button class="btn ghost" data-x="no">Cancel</button><button class="btn c" data-x="yes" id="pkGo">${esc(okLabel || 'Send')}</button></div></div>`, { wide: true });
+    const personHtml = p => {
+      const list = p.list.filter(inScope);
+      const n = list.filter(t => on.has(t.id)).length, all = n === list.length, e = empById(p.empId) || {}, sw = sharedWith(p.empId), over = list.filter(t => t.due < today).length;
+      const rem = list.filter(t => t.sentAt), remToday = list.filter(sentToday);
+      const last = rem.length ? rem.reduce((a, b) => (a.sentAt > b.sentAt ? a : b)) : null;
+      return `<div class="pk-p ${n ? '' : 'off'}">
+        <label class="pk-row"><input type="checkbox" data-p="${esc(p.empId)}" ${n ? 'checked' : ''} ${n && !all ? 'data-mixed="1"' : ''}>
+          <span class="pk-n"><b>${esc(p.name)}</b><small>${esc(e.Email || 'no email')}${sw ? ' · shared inbox (combined email)' : ''}</small>
+            ${last ? `<small class="pk-sent">✓ reminder sent ${esc(fmtSent(last))}${rem.length > 1 || list.length > 1 ? ` · ${remToday.length ? remToday.length + ' of ' + list.length + ' task' + (list.length > 1 ? 's' : '') + ' today' : rem.length + ' of ' + list.length + ' reminded before'}` : ''}</small>` : ''}</span>
+          <span class="pk-c">${n}/${list.length} task${list.length > 1 ? 's' : ''}${over ? ` · <span style="color:var(--red)">${over} overdue</span>` : ''}</span>
+          <button type="button" class="icon-btn" data-open="${esc(p.empId)}" title="Show tasks">${ic(open.has(p.empId) ? 'up' : 'down', 'sm')}</button></label>
+        ${open.has(p.empId) ? `<div class="pk-t">${list.map(t => `<label><input type="checkbox" data-t="${esc(t.id)}" ${on.has(t.id) ? 'checked' : ''}><span>${esc(t.task.split('\n')[0].slice(0, 120))}${t.sentAt ? ` <em class="pk-tag" title="A reminder for this task already went">✓ reminded ${esc(fmtSent(t))}</em>` : ''}</span><small class="num">${dmy(t.due)}</small></label>`).join('')}</div>` : ''}
+      </div>`;
+    };
+    const draw = () => {
+      $$('#pkScope [data-scope]').forEach(b => b.classList.toggle('on', b.dataset.scope === scope));
+      const q = $('#pkQ').value;
+      const vis = people.filter(p => p.list.some(inScope) && has(p.name + ' ' + personHay(p.empId, p.name), q));
+      const doneToday = p => { const l = p.list.filter(inScope); return l.length && l.every(sentToday); };
+      const fresh = vis.filter(p => !doneToday(p)), again = vis.filter(doneToday);
+      $('#pkL').innerHTML = (fresh.map(personHtml).join('') +
+        (again.length ? `<div class="pk-h">${ic('check', 'sm')} Already reminded today — ${again.length} ${again.length === 1 ? 'person' : 'people'} <small>tick only if they really need one more email</small></div>` + again.map(personHtml).join('') : '')) ||
+        `<div class="muted" style="padding:16px">${scope === 'due' && !nDue ? 'No overdue or due-today task here — choose "All tasks".' : 'No match'}</div>`;
+      $$('#pkL input[data-mixed]').forEach(x => { x.indeterminate = true; });
+      const st = items.filter(t => inScope(t) && sentToday(t)).length;
+      $('#pkSkipN').textContent = st ? '(' + st + ')' : '';
+      $('#pkSkip').closest('.pk-skip').style.display = st ? '' : 'none';
+      const ids = items.filter(t => inScope(t) && on.has(t.id)), ppl = new Set(ids.map(t => t.empId));
+      const again2 = ids.filter(sentToday).length;
+      const mails = new Set(ids.map(t => String((empById(t.empId) || {}).Email || t.empId).trim().toLowerCase())).size;   // one email per inbox, all its tasks inside
+      $('#pkSum').innerHTML = `<b>${ppl.size}</b> ${ppl.size === 1 ? 'person' : 'people'} · <b>${ids.length}</b> task${ids.length === 1 ? '' : 's'} → <b>${mails}</b> email${mails === 1 ? '' : 's'} (one per person)` +
+        (again2 ? ` · <span style="color:var(--amber)">${again2} already reminded today</span>` : '') +
+        (mails > quota ? ` · <span style="color:var(--red)">over today's limit (${quota}) — the rest go after it resets</span>` : '');
+      $('#pkGo').disabled = !ids.length;
+    };
+    ov.addEventListener('change', e => {
+      if (e.target.id === 'pkSkip') { skip = e.target.checked; items.forEach(t => { if (inScope(t) && sentToday(t)) skip ? on.delete(t.id) : on.add(t.id); }); draw(); return; }
+      const p = e.target.dataset.p, t = e.target.dataset.t;
+      if (p) groups[p].list.filter(inScope).forEach(x => e.target.checked ? on.add(x.id) : on.delete(x.id));
+      if (t) e.target.checked ? on.add(t) : on.delete(t);
+      if (p || t) draw();
+    });
+    ov.addEventListener('click', e => {
+      const sc = e.target.closest('[data-scope]'); if (sc) { e.preventDefault(); if (scope !== sc.dataset.scope) { scope = sc.dataset.scope; reset(); draw(); } return; }
+      const o = e.target.closest('[data-open]'); if (o) { e.preventDefault(); open.has(o.dataset.open) ? open.delete(o.dataset.open) : open.add(o.dataset.open); draw(); return; }
+      const k = e.target.closest('[data-pk]'); if (k) { if (k.dataset.pk === 'all') items.forEach(t => { if (inScope(t)) on.add(t.id); }); else on.clear(); draw(); return; }
+      const b = e.target.closest('[data-x],[data-act="close"]'); if (!b) return;
+      if (b.dataset.x === 'yes') { const ids = items.filter(t => inScope(t) && on.has(t.id)).map(t => t.id); if (!ids.length) return; closeModal(); resolve(ids); }
+      else { closeModal(); resolve(null); }
+    });
+    $('#pkQ').addEventListener('input', draw);
+    draw();
+  });
+}
+/** When the last REAL reminder of a task went ('' = never; a test-mode copy does not count — the employee got nothing). */
+const sentAtOf = (...entries) => { const e = latestMail(...entries.filter(x => x && x.s === 'Sent' && !x.test)); return e ? String(e.t || '') : ''; };
+
+/* ---------------- data ---------------- */
+async function load() { S.data = await api('api_bootstrap'); }
+async function refresh(msg) { S.em = {}; await load(); render(); if (msg) toast(msg); }
+async function boot() {
+  document.body.dataset.mod = 'del';
+  $('#app').innerHTML = '<div class="boot"><div class="spinner"></div><div>Loading…</div></div>';
+  try { await load(); const r = store.get(TK + '_r'); if (r && VIEWS[r]) S.route = r; render(); }
+  catch (e) { $('#app').innerHTML = `<div class="boot"><div>${esc(e.message)}</div><button class="btn o" onclick="boot()">Try again</button></div>`; }
+}
+const D = {
+  pending: () => S.data.delegation.filter(t => t.status === 'Pending'),
+  completed: () => S.data.delegation.filter(t => t.status === 'Completed'),
+  clPending: () => S.data.checklist.filter(c => c.status === 'Pending'),
+};
+
+/* ---------------- shell ---------------- */
+const TITLES = { del: 'Delegation System', cl: 'PC Checklist', em: 'EM Score', set: 'Employees & Settings' };
+const autoOn = () => (S.data.settings.AUTO_MAIL || 'on') === 'on';
+function tabsOf(mod) {
+  const t = TODAY(), p = D.pending();
+  const fol = p.filter(x => dnum(x.planned) - dnum(t) <= 2);
+  const clToday = D.clPending().filter(c => c.due <= t).length;
+  return {
+    del: [['del/add', 'Add New Task', 'taskadd'], ['del/follow', 'Follow Up', 'rev', fol.length, fol.some(x => x.planned < t)], ['del/pending', 'All Pending Tasks', 'clip', p.length], ['del/done', 'Completed', 'done'], ['del/dash', 'Dashboard', 'chart']],
+    cl: [['cl/list', 'Checklist', 'list', clToday, D.clPending().some(c => c.due < t)], ['cl/add', 'Add Task', 'taskadd'], ['cl/schedules', 'Recurring Tasks', 'repeat', S.data.schedules.filter(s => s.active).length], ['cl/history', 'History', 'done']],
+    em: [['em/last', 'Last Week', 'chart'], ['em/week', 'This Week', 'cal'], ['em/month', 'This Month', 'cal']],
+    set: [['set/employees', 'Employees', 'users', S.data.employees.filter(e => e.Active).length], ['set/holidays', 'Holidays', 'cal'], ['set/email', 'Emails', 'mail'], ['set/health', 'Data health', 'alert', healthIssues().reduce((n, x) => n + x.items.length, 0)], ['set/settings', 'Settings', 'gear']],
+  }[mod];
+}
+function render() {
+  if (!S.data) return;
+  if (!VIEWS[S.route]) S.route = 'del/pending';
+  const mod = S.route.split('/')[0];
+  S.last[mod] = S.route;
+  document.body.dataset.mod = mod;
+  $('#app').innerHTML = `
+  <header class="appbar"><div class="appbar-in">
+    <h1>${TITLES[mod]}</h1>
+    <nav class="modsw">
+      <button data-mod="del" class="${mod === 'del' ? 'on' : ''}"><span class="dot" style="background:#4F46E5"></span>Delegation</button>
+      <button data-mod="cl" class="${mod === 'cl' ? 'on' : ''}"><span class="dot" style="background:#0D9488"></span>PC Checklist</button>
+      <button data-mod="em" class="${mod === 'em' ? 'on' : ''}"><span class="dot" style="background:#7B1FA2"></span>EM Score</button>
+    </nav>
+    <div class="r">
+      ${mod === 'del' ? `<button class="automail ${autoOn() ? 'on' : ''}" data-act="autoMail" title="Automatic Delegation emails: new task, date revised and the reminder 2 days before the planned date">${ic('mail', 'sm')}<span>Automail</span><b>${autoOn() ? 'ON' : 'OFF'}</b></button>` : ''}
+      <button class="ib" data-act="refresh" title="Refresh">${ic('refresh')}</button>
+      <button class="ib ${mod === 'set' ? 'on' : ''}" data-mod="${mod === 'set' ? (S.prevMod || 'del') : 'set'}" title="${mod === 'set' ? 'Close' : 'Employees & settings'}">${ic(mod === 'set' ? 'x' : 'gear')}</button>
+    </div>
+  </div></header>
+  ${S.data.settings.TEST_MODE === 'on' ? `<div class="testbar">🧪 <b>TEST MODE</b> — no employee receives any email. Every email goes only to <b>${esc(S.data.settings.TEST_EMAIL)}</b>. <a href="#" data-route="set/settings">Change</a></div>` : ''}
+  <div class="wrap ${mod === 'cl' ? 'wide' : ''}">
+    <nav class="tabcard">${tabsOf(mod).map(([r, l, i, c, alert]) => `<button class="tab ${S.route === r ? 'on' : ''}" data-route="${r}">${ic(i)}<span class="lbl-l">${l}</span>${c ? `<span class="cnt num ${alert ? 'alert' : ''}">${c}</span>` : ''}</button>`).join('')}</nav>
+    <main id="view"></main>
+  </div>`;
+  VIEWS[S.route]($('#view'));
+}
+
+document.addEventListener('click', e => {
+  const md = e.target.closest('button[data-mod]');
+  if (md) { const cur = S.route.split('/')[0]; if (md.dataset.mod === 'set' && cur !== 'set') S.prevMod = cur; S.route = S.last[md.dataset.mod]; store.set(TK + '_r', S.route); render(); window.scrollTo(0, 0); return; }
+  const r = e.target.closest('[data-route]');
+  if (r) { S.route = r.dataset.route; store.set(TK + '_r', S.route); render(); window.scrollTo(0, 0); return; }
+  const a = e.target.closest('[data-act]');
+  if (!a) return;
+  const H = ACTIONS[a.dataset.act];
+  if (H) { e.preventDefault(); H(a.dataset.id, a); }
+});
+
+const ACTIONS = {
+  close: () => closeModal(),
+  refresh: (id, btn) => quiet(busy(btn, () => refresh('Up to date'))),
+  delDone: id => openDoneModal('del', id),
+  delRevise: id => openReviseModal(id),
+  delInfo: id => openTaskInfo(id),
+  delEdit: id => openEditModal(id),
+  delReopen: async id => { if (await confirmBox('Reopen task?', '<div class="muted">It moves back to pending and the completion date is cleared.</div>', 'Reopen')) quiet(api('api_reopenDelegation', id).then(() => refresh('Task reopened')).catch(e => toast(e.message, 'err'))); },
+  delCancel: id => delDelete(id),
+  delRestore: (id, btn) => quiet(busy(btn, async () => { const r = await api('api_restoreDelegation', id); await refresh('Task restored as ' + r.status); })),
+  clEdit: id => openClEditModal(id),
+  clDelete: id => clDelete([id]),
+  clRestore: (id, btn) => quiet(busy(btn, async () => { const r = await api('api_restoreChecklistItem', id); await refresh('Restored as ' + r.status); })),
+  clBulkDel: () => clDelete([...S.clSel]),
+  clSelClear: () => { S.clSel.clear(); VIEWS[S.route]($('#view')); },
+  schRestore: (id, btn) => quiet(busy(btn, async () => { await api('api_setScheduleActive', id, true); await refresh('Recurring task restored'); })),
+  empRemove: id => empRemove(id),
+  emEdit: id => openEmEdit(id),
+  sendRem: (id, btn) => sendReminders(btn),
+  clSendRem: (id, btn) => sendClReminders(btn),
+  autoMail: (id, btn) => toggleAutoMail(btn),
+  emRow: id => openEmDetail(id),
+  emDownload: (id, btn) => emDownload(id, btn),
+  emWrite: (id, btn) => quiet(busy(btn, async () => { const r = await api('api_emWriteSheets'); S.em = {}; toast(r && r.ext && r.ext.error && !r.ext.at ? 'Sheets updated — but Factory / ALCO / D2C / Hiring / Firing could not be read: ' + r.ext.error : r && r.busy ? 'An update is already running — the sheets will be updated within 10 minutes.' : r && r.live && r.live.error ? 'Database tabs updated — but the live sheet could not be updated: ' + r.live.error : 'EM Score updated' + (r && r.live && r.live.id ? ' in the database and the live sheet' : ' in the database sheet')); VIEWS[S.route]($('#view')); })),
+  clDone: id => openDoneModal('cl', id),
+  clReopen: async id => { if (await confirmBox('Reopen item?', '<div class="muted">It moves back to pending.</div>', 'Reopen')) quiet(api('api_reopenChecklist', id).then(() => refresh('Reopened')).catch(e => toast(e.message, 'err'))); },
+  clPage: id => { S.f.clPage = Math.max(0, S.f.clPage + Number(id)); VIEWS['cl/list']($('#view')); },
+  schEdit: id => openScheduleModal(id),
+  schToggle: async (id, btn) => { const s = S.data.schedules.find(x => x.id === id); quiet(busy(btn, () => api('api_setScheduleActive', id, !s.active).then(() => refresh(s.active ? 'Paused' : 'Resumed')))); },
+  schDelete: async id => { const s = S.data.schedules.find(x => x.id === id); if (await confirmBox('Delete recurring task?', `<div class="quote">${esc(s.task)}</div><div class="muted mt8">Upcoming dates are removed. Completed history stays.</div>`, 'Delete', true)) quiet(api('api_deleteSchedule', id).then(() => refresh('Deleted')).catch(e => toast(e.message, 'err'))); },
+  empEdit: id => openEmployeeModal(id),
+  empNew: () => openEmployeeModal(null),
+  empLink: (id, btn) => quiet(busy(btn, async () => { const url = await api('api_empLink', id); copyText(url); toast('Personal link copied'); })),
+  holDel: async id => { if (await confirmBox('Remove holiday?', `<div class="muted">${fmtD(id)} becomes a working day again. Checklist dates are recalculated.</div>`, 'Remove', true)) quiet(api('api_removeHoliday', id).then(() => refresh('Holiday removed')).catch(e => toast(e.message, 'err'))); },
+};
+function copyText(t) {
+  try { navigator.clipboard.writeText(t); } catch (e) {}
+  const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e) {} ta.remove();
+}
+
+/* ---------------- small builders ---------------- */
+const emptyState = (icon, title, text) => `<div class="empty"><div class="em-ic">${ic(icon)}</div><b>${title}</b>${text ? `<div>${text}</div>` : ''}</div>`;
+const proofLink = url => url ? `<a href="${esc(url)}" target="_blank" rel="noopener" class="tag acc">${ic('file', 'sm')} View</a>` : '<span class="faint">—</span>';
+const searchBox = (id, ph, val, icon) => `<div class="inp-ic">${ic(icon || 'search')}<input class="inp outl" id="${id}" placeholder="${ph}" value="${esc(val)}"></div>`;
+function bindInput(id, key, draw) { const el = $('#' + id); if (el && !el.value && S.f[key]) el.value = S.f[key]; if (el) el.addEventListener('input', () => { S.f[key] = el.value; draw(); }); }
+function bindSelect(id, key, draw) { const el = $('#' + id); if (el) { el.value = S.f[key] || ''; el.addEventListener('change', () => { S.f[key] = el.value; draw(); }); } }
+const segHtml = (id, val, opts) => `<div class="seg" id="${id}">${opts.map(([k, l]) => `<button type="button" data-k="${k}" class="${val === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+function bindSeg(id, key, draw) { $('#' + id).addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (!b) return; S.f[key] = b.dataset.k; $$('#' + id + ' button').forEach(x => x.classList.toggle('on', x === b)); draw(); }); }
+/** Hover text with the task's own cells from the old Delegation app (kept exactly). */
+const oldTip = x => x.old ? ' title="' + esc('Old Delegation app · Task ID ' + x.id + ' · Name: ' + x.old.name + ' · First Date: ' + dmy(x.old.first) + (x.old.r1 ? ' · Revision 1: ' + dmy(x.old.r1) : '') + (x.old.r2 ? ' · Revision 2: ' + dmy(x.old.r2) : '') + ' · Latest Revision: ' + dmy(x.planned) + ' · Total Revisions: ' + (x.old.total || '0')) + '"' : '';
+function statusOf(t) {
+  if (t.status === 'Completed' && !t.onTime) return '<span class="st green">Completed</span>';
+  if (t.status === 'Not Done') return '<span class="st red">Not done</span>';
+  if (t.status === 'Completed') return t.onTime === 'Yes' ? '<span class="st green">On time</span>' : `<span class="st amber">${t.delay} day${t.delay > 1 ? 's' : ''} late</span>`;
+  if (t.status === 'Week Shifted') return '<span class="st violet">Shifted</span>';
+  if (t.status === 'Cancelled') return '<span class="st gray">Deleted</span>';
+  const r = rel(t.due || t.planned); return `<span class="st ${r.c}">${r.t}</span>`;   // checklist items have `due` (yyyy-MM-dd); delegation has `planned`
+}
+
+/* employee picker (filled Material field) */
+function comboHtml(id, selectedId) {
+  const e = selectedId ? empById(selectedId) : null;
+  return `<div class="combo" id="${id}"><div class="inp-ic">${ic('user')}<input class="inp" autocomplete="off" placeholder="Select Doer *" value="${e ? esc(e.Name) : ''}"></div><input type="hidden" value="${e ? esc(e.EmpID) : ''}"><div class="combo-list hide"></div></div>`;
+}
+function bindCombo(id, onChange) {
+  const root = $('#' + id); if (!root) return;
+  const inp = root.querySelector('input.inp'), hid = root.querySelector('input[type=hidden]'), list = root.querySelector('.combo-list');
+  let hl = 0, opts = [];
+  const emps = S.data.employees.filter(e => e.Active).sort((a, b) => a.Name.localeCompare(b.Name));
+  const draw = () => {
+    const q = norm(inp.value);
+    opts = emps.filter(e => has(personHay(e.EmpID, e.Name), inp.value)).slice(0, 60);
+    list.innerHTML = opts.length ? opts.map((e, i) => `<div class="combo-opt ${i === hl ? 'hl' : ''}" data-i="${i}">${avatar(e.Name, 30)}<div style="min-width:0"><div>${esc(e.Name)}</div><small>${e.Email ? esc(e.Email) : '<span style="color:var(--red)">no email</span>'}${e.Department ? ' · ' + esc(e.Department) : ''}</small></div></div>`).join('') : '<div class="combo-empty">No match — add the person in ⚙ Employees.</div>';
+    list.classList.remove('hide');
+  };
+  const pick = e => { inp.value = e.Name; hid.value = e.EmpID; list.classList.add('hide'); onChange && onChange(e); };
+  inp.addEventListener('focus', () => { hl = 0; inp.select(); draw(); });
+  inp.addEventListener('input', () => { hid.value = ''; hl = 0; draw(); onChange && onChange(null); });
+  inp.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowDown') { hl = Math.min(hl + 1, opts.length - 1); draw(); ev.preventDefault(); }
+    else if (ev.key === 'ArrowUp') { hl = Math.max(hl - 1, 0); draw(); ev.preventDefault(); }
+    else if (ev.key === 'Enter') { if (opts[hl]) { pick(opts[hl]); ev.preventDefault(); } }
+  });
+  list.addEventListener('mousedown', ev => { const o = ev.target.closest('[data-i]'); if (o) { ev.preventDefault(); pick(opts[+o.dataset.i]); } });
+  inp.addEventListener('blur', () => setTimeout(() => { list.classList.add('hide'); if (!hid.value) { const ex = emps.find(e => norm(e.Name) === norm(inp.value)); if (ex) pick(ex); } }, 150));
+}
+const comboVal = id => $('#' + id + ' input[type=hidden]').value;
+
+/* ---------- contact editor (email + mobile of the selected doer; saved to the person's profile) ---------- */
+const isMail = s => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(s || '').trim());
+function cleanPhone(p) {   // same rule as the server: 10-digit Indian mobile, +91 / 0 prefix removed; '' allowed
+  let d = String(p || '').replace(/\D/g, '');
+  if (!d) return '';
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2); else if (d.length === 11 && d[0] === '0') d = d.slice(1);
+  return /^[6-9]\d{9}$/.test(d) ? d : null;
+}
+function contactHtml(p) {
+  return `<div class="row2">
+    <div class="field"><label>Email of person</label><input class="inp" id="${p}Mail" type="email" placeholder="Select the doer first" disabled></div>
+    <div class="field"><label>Mobile number</label><input class="inp" id="${p}Phone" inputmode="numeric" maxlength="16" placeholder="Select the doer first" disabled></div>
+  </div><div class="cthint hide" id="${p}Hint"></div>`;
+}
+function bindContact(p) {
+  const mail = $('#' + p + 'Mail'), phone = $('#' + p + 'Phone'), hint = $('#' + p + 'Hint');
+  let emp = null;
+  const st = () => {
+    if (!emp) return null;
+    const m = mail.value.trim().toLowerCase(), ph = phone.value.trim();
+    const om = String(emp.Email || '').toLowerCase(), op = String(emp.Phone || '');
+    const cp = cleanPhone(ph);
+    return { m, ph, om, op, cp, mailCh: m !== om, phCh: (cp === null ? ph.replace(/\D/g, '') : cp) !== op.replace(/\D/g, '') };
+  };
+  const err = s => !s ? '' : (!isMail(s.m) ? 'Enter a valid email address — reminders are sent to it.' : s.cp === null ? 'Mobile number should be 10 digits (starting with 6, 7, 8 or 9).' : '');
+  const draw = () => {
+    const s = st();
+    mail.classList.toggle('bad', !!s && s.mailCh && !isMail(s.m));
+    phone.classList.toggle('bad', !!s && s.phCh && s.cp === null);
+    if (!s || (!s.mailCh && !s.phCh)) { hint.className = 'cthint hide'; hint.innerHTML = ''; return; }
+    const e = err(s), pend = (S.data.delegation || []).filter(t => String(t.empId) === String(emp.EmpID) && t.status === 'Pending').length;
+    const shared = s.mailCh && isMail(s.m) ? S.data.employees.filter(x => x.Active && String(x.EmpID) !== String(emp.EmpID) && String(x.Email || '').toLowerCase() === s.m).map(x => x.Name) : [];
+    hint.className = 'cthint ' + (e ? 'err' : shared.length ? 'warn' : '');
+    hint.innerHTML = `<div><b>Contact change for ${esc(emp.Name)}</b>
+      ${s.mailCh ? `<div>Email: <s>${esc(s.om || 'none')}</s> → <b>${esc(s.m || '—')}</b></div>` : ''}
+      ${s.phCh ? `<div>Mobile: <s>${esc(s.op || 'none')}</s> → <b>${esc(s.cp || s.ph || 'none')}</b></div>` : ''}
+      <small>${e ? esc(e) : `Will be saved to ${esc(emp.Name)}'s profile — new tasks, the ${pend} pending delegation task${pend === 1 ? '' : 's'}, checklist tasks and all future reminders will use it.`}</small>
+      ${shared.length ? `<small class="w">⚠ This email is also used by <b>${esc(shared.join(', '))}</b>. Reminders to this inbox go as one combined email that lists each person's tasks under their own name. Better: give everyone their own email.</small>` : ''}</div>
+      <div class="cthint-a"><button type="button" class="btn ghost sm" data-ct="undo">Undo</button>${e ? '' : `<button type="button" class="btn o sm" data-ct="save">Save contact</button>`}</div>`;
+  };
+  const set = e => {
+    emp = e || null;
+    mail.disabled = phone.disabled = !emp;
+    mail.value = emp ? (emp.Email || '') : ''; phone.value = emp ? (emp.Phone || '') : '';
+    mail.placeholder = emp ? 'No email yet — type it here' : 'Select the doer first';
+    phone.placeholder = emp ? 'No mobile yet — type it here' : 'Select the doer first';
+    draw();
+  };
+  /** Saves the contact if it was changed. Returns true when something was saved. Throws on invalid input. */
+  const commit = async () => {
+    const s = st(); if (!s || (!s.mailCh && !s.phCh)) return false;
+    const e = err(s); if (e) { (s.mailCh && !isMail(s.m) ? mail : phone).focus(); throw new Error(e); }
+    const r = await api('api_updateContact', { empId: emp.EmpID, email: s.m, phone: s.cp || '' });
+    await load();
+    set(empById(emp.EmpID));
+    toast(`Contact updated for ${r.employee.Name}` + (r.sharedWith && r.sharedWith.length ? ' — shared inbox, emails held until confirmed' : ''), r.sharedWith && r.sharedWith.length ? 'warn' : undefined);
+    return true;
+  };
+  [mail, phone].forEach(i => i.addEventListener('input', draw));
+  hint.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-ct]'); if (!b) return;
+    if (b.dataset.ct === 'undo') set(emp);
+    else quiet(busy(b, commit));
+  });
+  return { set, commit, changed: () => { const s = st(); return !!s && (s.mailCh || s.phCh); } };
+}
+
+/* proof → {name,mime,data}; images resized to max 1600px JPEG */
+async function prepProof(file) {
+  if (!file) return null;
+  const toB64 = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(f); });
+  if (file.type === 'application/pdf') { if (file.size > 10e6) throw new Error('PDF must be under 10 MB.'); return { name: file.name, mime: file.type, data: await toB64(file) }; }
+  if (!/^image\//.test(file.type)) throw new Error('Please attach an image or PDF.');
+  try {
+    const url = URL.createObjectURL(file);
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    return { name: file.name, mime: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.82).split(',')[1] };
+  } catch (e) {
+    if (file.size > 10e6) throw new Error('Image must be under 10 MB.');
+    return { name: file.name, mime: file.type, data: await toB64(file) };
+  }
+}
+const dropHtml = () => `<label class="drop" id="drop"><input type="file" accept="image/*,application/pdf" id="proofFile"><div id="dropIn">${ic('upload')}<div style="color:var(--ink);margin-top:6px;font-weight:500">Upload screenshot / proof <span class="faint" style="font-weight:400">(optional)</span></div><div style="font-size:12.5px">Image or PDF, up to 10 MB</div></div></label>`;
+function bindDrop() {
+  const d = $('#drop'), f = $('#proofFile'); if (!d) return;
+  const show = () => { const file = f.files[0]; if (!file) return; $('#dropIn').innerHTML = `<div class="pv">${/^image\//.test(file.type) ? `<img src="${URL.createObjectURL(file)}">` : ic('file')}<div><div>${esc(file.name)}</div><div class="muted" style="font-size:12px">${(file.size / 1048576).toFixed(2)} MB · click to change</div></div></div>`; };
+  f.addEventListener('change', show);
+  ['dragenter', 'dragover'].forEach(ev => d.addEventListener(ev, e => { e.preventDefault(); d.classList.add('drag'); }));
+  ['dragleave', 'drop'].forEach(ev => d.addEventListener(ev, e => { e.preventDefault(); d.classList.remove('drag'); }));
+  d.addEventListener('drop', e => { if (e.dataTransfer.files[0]) { f.files = e.dataTransfer.files; show(); } });
+}
+
+/* ---------------- shared dialogs ---------------- */
+function openDoneModal(type, id) {
+  const item = type === 'del' ? S.data.delegation.find(t => t.id === id) : S.data.checklist.find(c => c.id === id);
+  if (!item) return;
+  const due = type === 'del' ? item.planned : item.due, r = rel(due);
+  const name = type === 'del' ? item.name : clName(item.empId, item.name);
+  const ov = modal(mHead('Mark as done', `${esc(name)} · planned ${dmy(due)}`) + `
+    <div class="mdl-b form">
+      <div class="quote">${esc(item.task)}</div>
+      ${dropHtml()}
+      <div class="field"><label>Remarks (optional)</label><textarea class="inp" id="doneRem" style="min-height:70px"></textarea></div>
+      <div class="muted" style="font-size:13px">Completion date = <b>today (${dmy(TODAY())})</b> — ${r.n < 0 ? `<span class="st red">${-r.n} day(s) late</span>` : '<span class="st green">on time</span>'}</div>
+    </div>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="doneGo">${ic('check', 'sm')} Done</button></div>`);
+  bindDrop();
+  $('#doneGo', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => {
+    const proof = await prepProof($('#proofFile').files[0]), remarks = $('#doneRem').value;
+    if (type === 'del') await api('api_completeDelegation', { taskId: id, remarks, proof });
+    else await api('api_completeChecklist', { id, remarks, proof });
+    closeModal(); await refresh('Marked done — removed from pending');
+  })));
+}
+
+function openReviseModal(id) {
+  const t = S.data.delegation.find(x => x.id === id), today = TODAY();
+  const ov = modal(mHead('Revise planned date', `${esc(t.name)} · current date ${dmy(t.planned)}${t.rev ? ` · revised ${t.rev}× before` : ''}`) + `
+    <div class="mdl-b form">
+      <div class="quote">${esc(t.task)}</div>
+      <div class="field"><label>New planned date *</label><input type="date" class="inp" id="revDate" min="${today}" value="${addD(t.planned < today ? today : t.planned, 7)}">
+        <div class="quick" id="revQuick">${[['Tomorrow', 1], ['+3 days', 3], ['+1 week', 7], ['+2 weeks', 14]].map(([l, n]) => `<button type="button" data-n="${n}">${l}</button>`).join('')}</div></div>
+      <div class="field"><label>Reason (optional — shown to the doer)</label><input class="inp" id="revReason"></div>
+      <div class="muted" style="font-size:13px">This entry is kept as <b>Week Shifted</b> and a new pending entry is created with the new date. The doer gets an email.</div>
+    </div>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="revGo">${ic('rev', 'sm')} Revise</button></div>`);
+  $('#revQuick', ov).addEventListener('click', e => { const b = e.target.closest('[data-n]'); if (b) $('#revDate').value = addD(today, +b.dataset.n); });
+  $('#revGo', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => {
+    const d = $('#revDate').value; if (!d) throw new Error('Choose the new date.');
+    await api('api_reviseDelegation', { taskId: id, newDate: d, reason: $('#revReason').value });
+    closeModal(); await refresh('Revised to ' + dmy(d));
+  })));
+}
+
+function openTaskInfo(id) {
+  const t = S.data.delegation.find(x => x.id === id);
+  const chain = S.data.delegation.filter(x => x.root === t.root).sort((a, b) => a.rev - b.rev);
+  modal(mHead('Task details', esc(t.name) + (t.phone ? ' · ' + esc(t.phone) : '')) + `<div class="mdl-b form">
+    <div class="quote">${esc(t.task)}</div>
+    <dl class="kv"><dt>Status</dt><dd>${statusOf(t)}</dd><dt>Planned date</dt><dd>${dmy(t.planned)}</dd><dt>Email</dt><dd>${esc(t.email) || '—'}</dd><dt>Assigned</dt><dd>${fmtDT(t.created)}</dd>
+    <dt>Reminder</dt><dd>${reminderCell(t)}</dd>${t.completed ? `<dt>Completed</dt><dd>${fmtDT(t.completed)}</dd><dt>Proof</dt><dd>${proofLink(t.proof)}</dd>` : ''}${t.remarks ? `<dt>Remarks</dt><dd>${esc(t.remarks)}</dd>` : ''}</dl>
+    ${chain.length > 1 ? `<div><div class="sec-t">Date history</div>${chain.map(c => `<div class="li" style="padding:8px 0"><span class="tag">R${c.rev}</span><div class="tx">${dmy(c.planned)}${c.reason ? ` <small>· ${esc(c.reason)}</small>` : ''}</div>${statusOf(c)}</div>`).join('')}</div>` : ''}
+    ${t.status === 'Cancelled' ? `<div class="note" style="margin:0">${ic('trash', 'sm')}<span>Deleted ${t.deleted ? fmtDT(t.deleted) : ''}${t.deletedReason ? ' · ' + esc(t.deletedReason) : ''}${t.prevStatus ? ' · was ' + esc(t.prevStatus) : ''}</span></div>` : ''}
+  </div><div class="mdl-f">${t.status === 'Pending' || t.status === 'Completed' ? `<button class="btn o red" data-act="delCancel" data-id="${t.id}">${ic('trash', 'sm')} Delete</button><button class="btn o" data-act="delEdit" data-id="${t.id}">${ic('edit', 'sm')} Edit</button>` : ''}${t.status === 'Cancelled' ? `<button class="btn o" data-act="delRestore" data-id="${t.id}">${ic('undo', 'sm')} Restore</button>` : ''}<button class="btn ghost" data-act="close">Close</button></div>`);
+}
+
+/* a change that the EM Score sees: done/missed work, or anything that was due before today */
+const scoreHit = (status, due) => status === 'Completed' || status === 'Not Done' || due < TODAY();
+async function delDelete(id) {
+  const t = S.data.delegation.find(x => x.id === id);
+  if (!t) return;
+  const need = scoreHit(t.status, t.planned);
+  const reason = await reasonBox('Delete task?', `<div class="quote">${esc(t.task)}</div><dl class="kv" style="margin-top:10px"><dt>Doer</dt><dd>${esc(t.name)}</dd><dt>Planned</dt><dd>${dmy(t.planned)} · ${statusOf(t)}</dd></dl>
+    <div class="muted mt8">It disappears from all lists${need ? ' and from the EM Score' : ''}. It stays in the database as "Cancelled" with your reason, and can be <b>restored</b> (Completed → Deleted).</div>`, 'Delete', need, true);
+  if (reason === null) return;
+  quiet(api('api_deleteDelegation', [id], reason).then(() => refresh('Task deleted — restore it from Completed → Deleted')).catch(e => toast(e.message, 'err')));
+}
+async function clDelete(ids) {
+  ids = ids.filter(Boolean);
+  const list = S.data.checklist.filter(c => ids.includes(c.id));
+  if (!list.length) return toast('Nothing selected.', 'warn');
+  const need = list.some(c => scoreHit(c.status, c.due));
+  const people = new Set(list.map(c => c.empId)).size;
+  const reason = await reasonBox(list.length > 1 ? `Delete ${list.length} checklist items?` : 'Delete checklist item?', (list.length === 1
+    ? `<div class="quote">${esc(list[0].task)}</div><dl class="kv" style="margin-top:10px"><dt>Doer</dt><dd>${esc(clName(list[0].empId, list[0].name))}</dd><dt>Due</dt><dd>${dmy(list[0].due)} · ${statusOf(list[0])}</dd></dl>`
+    : `<div><b>${list.length}</b> items of <b>${people}</b> people (due ${dmy(list.map(c => c.due).sort()[0])} – ${dmy(list.map(c => c.due).sort().pop())}).</div>`) +
+    `<div class="muted mt8">Only these dates are removed — the recurring task keeps running (to stop it, use Recurring Tasks).${need ? ' They are taken out of the EM Score.' : ''} Kept in the database as "Cancelled"; restore from History → Deleted.</div>`, 'Delete', need, true);
+  if (reason === null) return;
+  quiet(api('api_deleteChecklistItems', list.map(c => c.id), reason).then(r => { S.clSel && S.clSel.clear(); return refresh(`${r.deleted} item(s) deleted`); }).catch(e => toast(e.message, 'err')));
+}
+function openClEditModal(id) {
+  const c = S.data.checklist.find(x => x.id === id), today = TODAY(), done = c.status === 'Completed';
+  const ov = modal(mHead('Edit checklist item', `${esc(clName(c.empId, c.name))} · ${esc(FREQ[c.freq] || c.freq || '')} · only this date — to change every date use Recurring Tasks`) + `
+    <form class="mdl-b form" autocomplete="off" onsubmit="return false">
+      <div class="field">${comboHtml('ceEmp', c.empId)}</div>
+      <div class="row2"><div class="field"><label>Due date *</label><input type="date" class="inp" id="ceDue" value="${c.due}"></div>
+        ${done ? `<div class="field"><label>Done on *</label><input type="date" class="inp" id="ceAct" value="${(c.actual || '').slice(0, 10)}" max="${today}"></div>` : '<div></div>'}</div>
+      <div class="field"><label>Task *</label><textarea class="inp" id="ceTask">${esc(c.task)}</textarea></div>
+      <div class="field"><label>Reason <span class="muted" id="ceNeed" style="font-weight:400"></span></label><textarea class="inp" id="ceWhy" rows="2" maxlength="300" placeholder="Why is this changed?"></textarea></div>
+      <div class="cthint" id="ceHint" style="display:none"></div>
+    </form>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="ceGo">Save</button></div>`, { wide: true });
+  bindCombo('ceEmp', () => hint());
+  const vals = () => ({ empId: comboVal('ceEmp'), due: $('#ceDue').value, act: done ? $('#ceAct').value : '', task: $('#ceTask').value.trim() });
+  const hint = () => {
+    const v = vals(), changed = v.due !== c.due || (done && v.act !== (c.actual || '').slice(0, 10)) || v.empId !== c.empId;
+    const need = changed && (done || c.status === 'Not Done' || c.due < today || v.due < today);
+    $('#ceNeed').textContent = need ? '* required — this changes the EM Score' : '(optional)';
+    const h = $('#ceHint');
+    if (done && v.act && v.due) { const late = dnum(v.act) - dnum(v.due); h.style.display = ''; h.className = 'cthint ' + (late > 0 ? 'warn' : ''); h.innerHTML = `<div>Result after saving: <b>${late > 0 ? late + ' day(s) late — not on time' : 'on time'}</b></div>`; }
+    else h.style.display = 'none';
+    return need;
+  };
+  ['ceDue', 'ceAct'].forEach(i => $('#' + i) && $('#' + i).addEventListener('change', hint)); hint();
+  $('#ceGo', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => {
+    const v = vals();
+    if (!v.empId) throw new Error('Select the doer.');
+    if (!v.due) throw new Error('Select the due date.');
+    if (!v.task) throw new Error('Write the task.');
+    if (hint() && $('#ceWhy').value.trim().length < 3) throw new Error('Please write a reason — this changes the EM Score.');
+    await api('api_editChecklistItem', { id, empId: v.empId, due: v.due, actualDate: v.act, task: v.task, reason: $('#ceWhy').value.trim() });
+    closeModal(); await refresh('Checklist item updated');
+  })));
+}
+async function empRemove(id) {
+  const e = empById(id);
+  const pend = S.data.delegation.filter(t => t.empId === id && t.status === 'Pending').length;
+  const sch = S.data.schedules.filter(s => s.empId === id && s.active).length;
+  if (!(await confirmBox('Remove ' + e.Name + '?', `<div>${esc(e.Name)} is set to <b>inactive</b>: no new tasks, no emails, and their recurring checklist stops creating new dates. History and scores stay (nothing is erased); you can activate them again with Edit.</div>
+    ${pend || sch ? `<div class="cthint warn" style="margin-top:12px"><div><b>Still open:</b> ${pend} pending delegation task(s) · ${sch} running recurring task(s). Give them to someone else first (Edit), or they stay pending.</div></div>` : ''}`, 'Remove', true))) return;
+  quiet(api('api_saveEmployee', { _existing: true, EmpID: id, Name: e.Name, Email: e.Email, Phone: e.Phone, Department: e.Department, Location: e.Location, DelegationName: e.DelegationName || e.Name, ChecklistName: e.ChecklistName, Active: false }).then(() => refresh(e.Name + ' removed (inactive)')).catch(er => toast(er.message, 'err')));
+}
+
+function openEditModal(id) {
+  const t = S.data.delegation.find(x => x.id === id), today = TODAY(), done = t.status === 'Completed', oldNoDate = done && !t.completed && t.completedBy === 'Old system';
+  const ov = modal(mHead(done ? 'Edit completed task' : 'Edit task', done ? 'Correct the doer, the planned date or the completed date — on time / late is recalculated and the EM Score follows.' : 'Correct the task, the doer or the planned date. To postpone with a reason, use Revise instead.') + `
+    <form class="mdl-b form" autocomplete="off" onsubmit="return false">
+      <div class="field">${comboHtml('edEmp', t.empId)}</div>
+      ${done ? '' : contactHtml('ed')}
+      <div class="row2"><div class="field"><label>Planned date *</label><input type="date" class="inp" id="edDate" value="${t.planned}" ${done ? '' : `min="${t.planned < today ? t.planned : today}"`}></div>
+        ${done ? `<div class="field"><label>Completed on ${oldNoDate ? '<span class="muted" style="font-weight:400">(not recorded in the old app — optional)</span>' : '*'}</label><input type="date" class="inp" id="edDone" value="${(t.completed || '').slice(0, 10)}" max="${today}"></div>` : '<div></div>'}</div>
+      <div class="field"><label>Task *</label><textarea class="inp" id="edTask">${esc(t.task)}</textarea></div>
+      ${done ? `<div class="field"><label>Reason <span class="muted" id="edNeed" style="font-weight:400"></span></label><textarea class="inp" id="edWhy" rows="2" maxlength="300" placeholder="Why is this corrected?"></textarea></div><div class="cthint" id="edHint"></div>`
+        : '<div class="muted" style="font-size:12.5px">If the doer or the date changes, the doer gets a new email (automail ON) and the 2-day reminder is recalculated.</div>'}
+    </form>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="edGo">Save</button></div>`, { wide: true });
+  if (done) {
+    const hint = () => {
+      const pd = $('#edDate').value, dd = $('#edDone').value;
+      const need = pd !== t.planned || dd !== (t.completed || '').slice(0, 10) || comboVal('edEmp') !== t.empId;
+      $('#edNeed').textContent = need ? '* required — this changes the EM Score' : '(optional)';
+      const late = pd && dd ? dnum(dd) - dnum(pd) : 0;
+      $('#edHint').className = 'cthint ' + (late > 0 ? 'warn' : '');
+      $('#edHint').innerHTML = pd && dd ? `<div>Result after saving: <b>${late > 0 ? late + ' day(s) late — not on time' : 'on time'}</b></div>` : '';
+      return need;
+    };
+    bindCombo('edEmp', hint);
+    ['edDate', 'edDone'].forEach(i => $('#' + i).addEventListener('change', hint)); hint();
+    $('#edGo', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => {
+      const empId = comboVal('edEmp'), plannedDate = $('#edDate').value, completedDate = $('#edDone').value, task = $('#edTask').value.trim(), reason = $('#edWhy').value.trim();
+      if (!empId || !plannedDate || (!completedDate && !oldNoDate) || !task) throw new Error('Fill in the doer, both dates and the task.');
+      if (hint() && reason.length < 3) throw new Error('Please write a reason — this changes the EM Score.');
+      await api('api_editDelegation', { taskId: id, empId, plannedDate, completedDate, task, reason });
+      closeModal(); await refresh('Completed task corrected');
+    })));
+    return;
+  }
+  const ct = bindContact('ed');
+  ct.set(empById(t.empId));
+  bindCombo('edEmp', e => ct.set(e));
+  $('#edGo', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => {
+    const empId = comboVal('edEmp'), plannedDate = $('#edDate').value, task = $('#edTask').value.trim();
+    if (!empId) throw new Error('Select the doer.');
+    if (!plannedDate) throw new Error('Select the planned date.');
+    if (!task) throw new Error('Write the task.');
+    const saved = await ct.commit();   // contact first, so the task row and any new email use the new address
+    const same = empId === String(t.empId) && plannedDate === t.planned && task === t.task;
+    if (!same) await api('api_editDelegation', { taskId: id, empId, plannedDate, task });
+    closeModal(); await refresh(same ? (saved ? '' : 'Nothing changed') : 'Task updated');
+  })));
+}
+
+/* Send Reminders (Delegation): tick-box picker of EVERY pending task (toggle Due only / All tasks inside) — untick who should NOT get one */
+async function sendReminders(btn) {
+  const p = D.pending();
+  if (!p.length) return toast('No pending tasks in this list.', 'warn');
+  const ids = await pickBox('Send reminders', p.map(t => ({ id: t.id, empId: t.empId, name: t.name, task: t.task, due: t.planned, sentAt: sentAtOf((t.mail || {}).DEL_REMIND, (t.mail || {}).DEL_NUDGE) })), 'Send reminders');
+  if (!ids || !ids.length) return;
+  const people = new Set(p.filter(t => ids.includes(t.id)).map(t => t.empId));
+  quiet(busy(btn, async () => { const r = await api('api_sendPendingReminders', [...people], ids); await refresh(`${r.emails != null ? r.emails : r.sent} email(s) sent for ${r.sent} task(s)` + (S.data.settings.TEST_MODE === 'on' ? ' — TEST MODE: only to the test inbox, no employee got it' : '') + (r.left ? ` · ${r.left} queued` : '') + (r.skipped ? ` · ${r.skipped} skipped (no email / inactive)` : '')); }));
+}
+/* PC Checklist top button: reminders for every PENDING item in the current filter (no automatic checklist emails exist) */
+async function sendClReminders(btn) {
+  const list = (S.clFiltered || []).filter(c => c.status === 'Pending');
+  if (!list.length) return toast('No pending checklist task in this filter.', 'warn');
+  const ids = await pickBox('Send checklist reminders', list.map(c => ({ id: c.id, empId: c.empId, name: clName(c.empId, c.name), task: c.task, due: c.due, sentAt: sentAtOf((c.mail || {}).CL_TODAY, (c.mail || {}).CL_NUDGE) })), 'Send reminders');
+  if (!ids || !ids.length) return;
+  quiet(busy(btn, async () => { const r = await api('api_sendChecklistReminders', ids); await refresh(`${r.emails != null ? r.emails : r.sent} email(s) sent for ${r.tasks} task(s)` + (S.data.settings.TEST_MODE === 'on' ? ' — TEST MODE: only to the test inbox, no employee got it' : '') + (r.left ? ` · ${r.left} waiting (daily limit)` : '') + (r.skipped ? ` · ${r.skipped} skipped (no email / inactive)` : '')); }));
+}
+async function toggleAutoMail(btn) {
+  const on = !autoOn();
+  const ok = await confirmBox(on ? 'Turn Delegation automail ON?' : 'Turn Delegation automail OFF?', on
+    ? `<div>Automatic Delegation emails start again: <b>new task</b>, <b>date revised</b> and the <b>reminder 2 days before the planned date</b> (every morning at ${esc(S.data.settings.REMINDER_HOUR)}:00).</div><div class="muted mt8">Reminders that are due right now (0–2 days before their date) are sent straight away.</div>`
+    : `<div>No automatic Delegation emails. Reminders go only when you click <b>Send Reminders</b> (tick who gets one).</div><div class="muted mt8">PC Checklist never sends automatic emails.</div>`, on ? 'Turn ON' : 'Turn OFF', !on);
+  if (ok) quiet(busy(btn, async () => { const r = await api('api_setAutoMail', on); await refresh(on ? 'Automail ON' + (r.queued ? ` · ${r.emails || r.sent} reminder email(s) sent now` : '') : 'Automail OFF'); }));
+}
+
+/* =====================================================================
+ * DELEGATION (blue — old Delegation System look)
+ * ===================================================================== */
+const VIEWS = {};
+
+/* reminder / email status of one task — mirrors the server rules exactly */
+function rmHtml(kind, label, detail, done) {
+  const cls = { sent: 'g', sched: 'b', soon: 'a', queue: 'a', hold: 'r', fail: 'r', test: 'r', none: 'n', skip: 'n' }[kind] || 'n';
+  // the sign: ✓ sent · ⋯ sending · ✗ not sent (a finished task that never needed one: —)
+  const mk = kind === 'sent' ? ['ok', '✓', 'Reminder sent'] : kind === 'queue' ? ['wait', '⋯', 'Sending'] : done ? ['na', '—', 'No reminder'] : ['no', '✗', 'Reminder not sent'];
+  return `<div class="rm rm-${cls}"><div class="rm-l"><span class="rmk ${mk[0]}" title="${mk[2]}">${mk[1]}</span><span>${esc(label)}</span></div>${detail ? `<div class="rm-d">${esc(detail)}</div>` : ''}</div>`;
+}
+const latestMail = (...a) => a.filter(Boolean).sort((x, y) => String(y.t).localeCompare(String(x.t)))[0] || null;
+function mailState(e) {
+  if (!e) return null;
+  const when = e.t ? dmy(e.t.slice(0, 10)) + ' · ' + e.t.slice(11, 16) : '';
+  // TEST MODE: only a test copy went to the test inbox — the employee did NOT get it → shown as Not sent
+  if (e.s === 'Sent' && e.test) return { k: 'test', l: 'Not sent', d: 'Test mode — test copy only · ' + when };
+  if (e.s === 'Sent') return { k: 'sent', l: 'Sent', d: when };
+  if (e.s === 'Queued' || e.s === 'Sending') return { k: 'queue', l: 'Sending', d: /limit/i.test(e.why || '') ? 'Daily limit — waits for reset' : 'within 10 minutes' };
+  if (e.s === 'Held') return { k: 'hold', l: 'On hold', d: e.why || 'check the email address' };
+  if (e.s === 'Failed') return { k: 'fail', l: 'Failed', d: 'Retry in ⚙ Emails' };
+  if (e.s === 'Skipped') return { k: 'skip', l: 'Not sent', d: e.why || '' };
+  return { k: 'none', l: e.s, d: '' };
+}
+function emailProblem(empId) {
+  const e = empById(empId);
+  const h = e && e.emailHealth;
+  if (!h || h.s === 'ok') return null;
+  if (h.s === 'shared') return null;   // shared inbox → combined email, not held
+  return h.s === 'missing' ? 'No email — add it in Employees' : 'Email not valid — fix in Employees';
+}
+function sharedWith(empId) {
+  const e = empById(empId), h = e && e.emailHealth;
+  return h && (h.s === 'shared' ? h.with : h.shared) ? (h.with || h.shared).join(', ') : '';
+}
+function reminderInfo(t) {
+  const m = t.mail || {}, today = TODAY(), hour = S.data.settings.REMINDER_HOUR;
+  const st = mailState(latestMail(m.DEL_REMIND, m.DEL_NUDGE));
+  if (st) return st;
+  if (t.status !== 'Pending') return { k: 'none', l: '—', d: '' };
+  if (!autoOn()) return { k: 'none', l: 'Automail off', d: 'use Send Reminders (top)' };
+  const problem = emailProblem(t.empId);
+  const created = (t.created || today).slice(0, 10), lead = dnum(t.planned) - dnum(created), remDay = addD(t.planned, -2);
+  let r;
+  if (lead <= 2 && t.createdBy !== 'Initial data' && t.createdBy !== 'Old system') r = { k: 'none', l: 'Not needed', d: 'New-task email had the date' };
+  else if (today < remDay) r = { k: 'sched', l: 'Scheduled', d: dmy(remDay) + ' · ' + hour + ':00' };
+  else {
+    const ranToday = Number((S.data.now || '').slice(11, 13)) >= Number(hour);
+    const nextRun = ranToday ? addD(today, 1) : today;
+    if (nextRun <= t.planned) r = { k: 'soon', l: nextRun === today ? 'Today' : 'Tomorrow', d: hour + ':00 morning run' };
+    else if (t.planned >= today) r = { k: 'none', l: 'Not sent', d: 'Due today — use Send Reminders (top)' };
+    else r = { k: 'none', l: 'Not sent', d: 'Overdue — use Send Reminders (top)' };
+  }
+  if (problem && (r.k === 'sched' || r.k === 'soon')) return { k: 'hold', l: 'Will be held', d: problem };
+  return r;
+}
+function reminderCell(t) {
+  const r = reminderInfo(t);
+  const a = mailState((t.mail || {}).DEL_ASSIGN) || mailState((t.mail || {}).DEL_REVISE);
+  return rmHtml(r.k, r.l, r.d, t.status !== 'Pending') + (a ? `<div class="rm-sub">New-task email: ${esc(a.l.toLowerCase())}${a.d && a.k === 'sent' ? ' ' + esc(a.d.split(' · ')[0]) : ''}</div>` : '');
+}
+function clReminderCell(c) {
+  const st = mailState(latestMail((c.mail || {}).CL_TODAY, (c.mail || {}).CL_NUDGE));
+  if (st) return rmHtml(st.k, st.l, st.d, c.status !== 'Pending');
+  if (c.status !== 'Pending') return rmHtml('none', '—', '', true);
+  const problem = emailProblem(c.empId);
+  if (problem) return rmHtml('hold', 'Cannot send', problem);
+  return rmHtml('none', 'Not sent', 'use Send Reminders (top)');
+}
+function emailCell(empId, email) {
+  if (!email) return '<span class="st red">missing</span>';
+  const p = emailProblem(empId);
+  const e = empById(empId), h = e && e.emailHealth;
+  return `<span class="mail">${esc(email)}</span>${p ? `<div class="rm-sub" style="color:var(--red)">${esc(p.replace(' — confirm in Employees', '').replace(' — fix in Employees', ''))}</div>` : (h && h.shared ? `<div class="rm-sub">shared inbox (confirmed)</div>` : '')}`;
+}
+
+function delTable(list, opts) {
+  if (!list.length) return emptyState('done', opts && opts.empty || 'No tasks', opts && opts.emptyText || '');
+  const t = TODAY();
+  return `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Number</th><th>Email ID</th><th>Task</th><th>Planned Date</th><th>Reminder</th><th>Mark Complete</th><th>Revise</th></tr></thead><tbody>${list.map(x => `
+    <tr class="${x.planned < t ? 'overdue' : ''}">
+      <td data-l="Name" class="nm"><b>${esc(x.name)}</b></td>
+      <td data-l="Number" class="num" style="white-space:nowrap">${esc(x.phone) || '<span class="faint">—</span>'}</td>
+      <td data-l="Email ID" style="min-width:150px">${emailCell(x.empId, x.email)}</td>
+      <td data-l="Task"${oldTip(x)}><div class="task">${esc(x.task)}</div>${x.rev ? '<div class="sub"><span class="tag violet">Revised ' + x.rev + '×</span></div>' : ''}</td>
+      <td data-l="Planned Date" class="num" style="white-space:nowrap">${dmy(x.planned)}<div class="sub">${statusOf(x)}</div></td>
+      <td data-l="Reminder" style="min-width:150px;max-width:210px">${reminderCell(x)}</td>
+      <td data-l="Mark Complete"><button class="btn o sm" data-act="delDone" data-id="${x.id}">${ic('check', 'sm')} Done</button></td>
+      <td data-l="Revise"><div class="acts"><button class="btn o sm" data-act="delRevise" data-id="${x.id}">${ic('rev', 'sm')} Revise</button><button class="icon-btn" data-act="delEdit" data-id="${x.id}" title="Edit">${ic('edit', 'sm')}</button><button class="icon-btn" data-act="delCancel" data-id="${x.id}" title="Delete">${ic('trash', 'sm')}</button><button class="icon-btn" data-act="delInfo" data-id="${x.id}" title="Details">${ic('more')}</button></div></td>
+    </tr>`).join('')}</tbody></table></div>`;
+}
+
+VIEWS['del/add'] = el => {
+  const today = TODAY(), lastEmp = S.f.lastEmp || '';
+  const quick = [['Today', 0], ['Tomorrow', 1], ['In 2 days', 2], ['+1 week', 7], ['End of month', 'eom']];
+  el.innerHTML = `<div class="card"><div class="card-b" style="padding-top:18px">
+    <button class="back" data-route="del/pending">${ic('back', 'sm')} Back to Dashboard</button>
+    <div class="card-h" style="padding:0 0 16px"><div><h2>Add New Task</h2><div class="sub">The doer gets an email now and an automatic reminder 2 days before the planned date.</div></div></div>
+    <form class="form" id="ntForm" autocomplete="off">
+      <div class="row2">
+        <div class="field">${comboHtml('ntEmp', lastEmp)}</div>
+        <div class="field"><input type="date" class="inp" id="ntDate" min="${today}" title="Planned Date *" value="${S.f.lastDate && S.f.lastDate >= today ? S.f.lastDate : ''}">
+          <div class="quick" id="ntQuick">${quick.map(([l, n]) => `<button type="button" data-n="${n}">${l}</button>`).join('')}</div><div class="help" id="ntHelp"></div></div>
+      </div>
+      ${contactHtml('nt')}
+      <div class="field"><textarea class="inp" id="ntTask" placeholder="Describe the task in detail"></textarea>
+        <label class="switch"><input type="checkbox" id="ntBulk"><span class="t"></span> Add several tasks at once (one per line)</label></div>
+      <button class="btn c lg block" id="ntGo">Submit</button>
+    </form></div></div>`;
+  const qd = n => n === 'eom' ? endOfMonth(today) : addD(today, +n);
+  const ct = bindContact('nt'), person = e => ct.set(e);
+  const help = () => {
+    const d = $('#ntDate').value;
+    $$('#ntQuick button').forEach(b => b.classList.toggle('on', qd(b.dataset.n) === d));
+    if (!d) { $('#ntHelp').textContent = 'Planned Date *'; return; }
+    const n = dnum(d) - dnum(today);
+    $('#ntHelp').innerHTML = `${wdName(d)} · ` + (n > 2 ? `reminder email on <b>${dmy(addD(d, -2))}</b>` : 'due within 2 days — the assignment email works as the reminder');
+  };
+  person(empById(lastEmp));
+  bindCombo('ntEmp', person);
+  $('#ntQuick').addEventListener('click', e => { const b = e.target.closest('[data-n]'); if (b) { $('#ntDate').value = qd(b.dataset.n); help(); } });
+  $('#ntDate').addEventListener('change', help); help();
+  $('#ntForm').addEventListener('submit', e => { e.preventDefault(); quiet(busy($('#ntGo'), async () => {
+    const empId = comboVal('ntEmp'), plannedDate = $('#ntDate').value, task = $('#ntTask').value.trim(), bulk = $('#ntBulk').checked;
+    if (!empId) throw new Error('Select the doer.');
+    if (!plannedDate) throw new Error('Select the planned date.');
+    if (!task) throw new Error('Describe the task.');
+    await ct.commit();   // a changed email / mobile is saved to the profile first, so the new task email goes to the right address
+    const r = await api('api_addDelegation', { empId, plannedDate, task, bulk });
+    S.f.lastEmp = empId; S.f.lastDate = plannedDate;
+    await load(); render();
+    toast(r.count > 1 ? `${r.count} tasks assigned to ${empName(empId)}` : `Task assigned to ${empName(empId)}`);
+    setTimeout(() => $('#ntTask') && $('#ntTask').focus(), 60);
+  })); });
+};
+
+function delListView(el, key, title, sub, base, withRem) {
+  el.innerHTML = `<div class="card">
+    <div class="card-h"><div><h2>${title}</h2>${sub ? `<div class="sub">${sub}</div>` : ''}</div>${withRem ? `<button class="btn c" data-act="sendRem">${ic('send', 'sm')} Send Reminders</button>` : ''}</div>
+    <div class="toolbar">${searchBox(key + 'N', 'Search by name', S.f[key + 'Name'], 'user')}${searchBox(key + 'T', 'Search by task', S.f[key + 'Task'])}</div>
+    <div id="dl"></div></div>`;
+  const draw = () => {
+    const list = base().filter(t => has(personHay(t.empId, t.name), S.f[key + 'Name']) && has(t.task, S.f[key + 'Task'])).sort((a, b) => a.planned.localeCompare(b.planned) || a.name.localeCompare(b.name));
+    S.delFiltered = list;
+    $('#dl').innerHTML = delTable(list, { empty: base().length ? 'No match' : 'Nothing pending 🎉', emptyText: base().length ? 'Try another search.' : '' }) + (list.length ? `<div class="foot">${list.length} task${list.length > 1 ? 's' : ''} · done tasks are removed from this list automatically</div>` : '');
+  };
+  bindInput(key + 'N', key + 'Name', draw); bindInput(key + 'T', key + 'Task', draw); draw();
+}
+VIEWS['del/pending'] = el => delListView(el, 'd', 'All Pending Tasks', '', () => D.pending(), true);
+VIEWS['del/follow'] = el => delListView(el, 'f', 'Follow Up Tasks', 'Overdue and due in the next 2 days', () => D.pending().filter(t => dnum(t.planned) - dnum(TODAY()) <= 2), true);
+
+VIEWS['del/done'] = el => {
+  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>Completed Tasks</h2><div class="sub">Completion date, on-time result and proof (last 120 days)</div></div>${segHtml('cOn', S.f.cOn, [['all', 'All'], ['on', 'On time'], ['late', 'Late'], ['proof', 'With proof'], ['deleted', 'Deleted']])}</div>
+    <div class="toolbar"><div class="full">${searchBox('cQ', 'Search by name or task', S.f.cQ)}</div></div><div id="cl"></div></div>`;
+  const draw = () => {
+    const delMode = S.f.cOn === 'deleted';
+    let list = (delMode ? S.data.delegation.filter(t => t.status === 'Cancelled') : D.completed()).filter(t => has(personHay(t.empId, t.name) + ' ' + t.task, S.f.cQ));
+    if (S.f.cOn === 'on') list = list.filter(t => t.onTime === 'Yes'); if (S.f.cOn === 'late') list = list.filter(t => t.onTime === 'No'); if (S.f.cOn === 'proof') list = list.filter(t => t.proof);
+    list.sort((a, b) => delMode ? (b.deleted || b.planned).localeCompare(a.deleted || a.planned) : (b.completed || b.planned).localeCompare(a.completed || a.planned));
+    if (delMode) {
+      $('#cl').innerHTML = list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Task</th><th>Planned Date</th><th>Deleted</th><th>Reason</th><th></th></tr></thead><tbody>${list.map(t => `
+        <tr><td data-l="Name" class="nm"><b>${esc(t.name)}</b><div class="sub">was ${esc(t.prevStatus || 'Pending')}</div></td><td data-l="Task"><div class="task">${esc(t.task)}</div></td>
+        <td data-l="Planned Date" class="num">${dmy(t.planned)}</td><td data-l="Deleted" class="num" style="white-space:nowrap">${t.deleted ? fmtDT(t.deleted) : '—'}</td><td data-l="Reason">${esc(t.deletedReason) || '<span class="faint">—</span>'}</td>
+        <td><button class="btn o sm" data-act="delRestore" data-id="${t.id}">${ic('undo', 'sm')} Restore</button></td></tr>`).join('')}</tbody></table></div><div class="foot">${list.length} deleted task${list.length > 1 ? 's' : ''} · last 120 days</div>` : emptyState('trash', 'No deleted tasks');
+      return;
+    }
+    $('#cl').innerHTML = list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Task</th><th>Planned Date</th><th>Completed On</th><th>Result</th><th>Proof</th><th></th></tr></thead><tbody>${list.map(t => `
+      <tr><td data-l="Name" class="nm"><b>${esc(t.name)}</b><div class="sub">${t.completedBy === 'Old system' ? 'old system' : /^Employee/.test(t.completedBy) ? 'by doer (email link)' : 'in app'}</div></td>
+      <td data-l="Task"${oldTip(t)}><div class="task">${esc(t.task)}</div>${t.remarks ? `<div class="sub">“${esc(t.remarks)}”</div>` : ''}</td>
+      <td data-l="Planned Date" class="num">${dmy(t.planned)}</td><td data-l="Completed On" class="num" style="white-space:nowrap">${t.completed ? fmtDT(t.completed) : '<span class="faint" title="The old Delegation app did not save completion dates">not recorded</span>'}</td>
+      <td data-l="Result">${statusOf(t)}</td><td data-l="Proof">${proofLink(t.proof)}</td>
+      <td><div class="acts"><button class="btn ghost sm" data-act="delReopen" data-id="${t.id}">Reopen</button><button class="icon-btn" data-act="delEdit" data-id="${t.id}" title="Edit (dates, doer)">${ic('edit', 'sm')}</button><button class="icon-btn" data-act="delCancel" data-id="${t.id}" title="Delete">${ic('trash', 'sm')}</button></div></td></tr>`).join('')}</tbody></table></div><div class="foot">${list.length} task${list.length > 1 ? 's' : ''}</div>` : emptyState('done', 'No completed tasks yet');
+  };
+  bindInput('cQ', 'cQ', draw); bindSeg('cOn', 'cOn', draw); draw();
+};
+
+VIEWS['del/dash'] = el => {
+  const today = TODAY(), pend = D.pending(), done = D.completed().filter(t => t.completed);
+  const over = pend.filter(t => t.planned < today);
+  const ws = weekStart(today);
+  const doneWeek = done.filter(t => t.completed.slice(0, 10) >= ws);
+  const last30 = done.filter(t => t.completed.slice(0, 10) >= addD(today, -30));
+  const rate = last30.length ? Math.round(100 * last30.filter(t => t.onTime === 'Yes').length / last30.length) : null;
+  const load = {};
+  pend.forEach(t => { load[t.empId] = load[t.empId] || { name: t.name, n: 0, o: 0 }; load[t.empId].n++; if (t.planned < today) load[t.empId].o++; });
+  const loads = Object.values(load).sort((a, b) => b.o - a.o || b.n - a.n).slice(0, 12);
+  const maxN = Math.max(1, ...loads.map(l => l.n));
+  el.innerHTML = `
+  <div class="kpis">
+    <div class="kpi" data-route="del/pending"><div class="l">Pending</div><div class="v num">${pend.length}</div><div class="s">open tasks</div></div>
+    <div class="kpi" data-route="del/follow" style="border-top-color:var(--red)"><div class="l">Overdue</div><div class="v num" style="${over.length ? 'color:var(--red)' : ''}">${over.length}</div><div class="s">past planned date</div></div>
+    <div class="kpi" data-route="del/done" style="border-top-color:var(--green)"><div class="l">Done this week</div><div class="v num">${doneWeek.length}</div><div class="s">since ${dmy(ws)}</div></div>
+    <div class="kpi" style="border-top-color:#00897B"><div class="l">On-time rate</div><div class="v num">${rate == null ? '—' : rate + '%'}</div><div class="s">last 30 days</div></div>
+  </div>
+  <div class="card"><div class="card-h"><h2>Open tasks per person</h2><span class="sub"><span class="st red">overdue</span> <span class="st acc">pending</span></span></div>
+    ${loads.length ? loads.map(l => `<div class="load"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.name)}</div><div class="bar"><i style="width:${100 * l.o / maxN}%;background:var(--red)"></i><i style="width:${100 * (l.n - l.o) / maxN}%;background:#90CAF9"></i></div><div class="n num">${l.n}</div></div>`).join('') : emptyState('done', 'No open tasks')}
+    <div style="height:8px"></div></div>`;
+};
+
+/* =====================================================================
+ * PC CHECKLIST (orange — old PC CHECKLIST report look)
+ * ===================================================================== */
+const RANGES = [['today', 'Today (incl. overdue)'], ['tomorrow', 'Tomorrow'], ['week', 'This week'], ['next7', 'Next 7 days'], ['overdue', 'Overdue only'], ['all', 'All dates']];
+function inRange(due, r) {
+  const t = TODAY();
+  switch (r) {
+    case 'today': return due <= t;
+    case 'tomorrow': return due === addD(t, 1);
+    case 'week': return due >= weekStart(t) && due <= addD(weekStart(t), 6);
+    case 'next7': return due >= t && due <= addD(t, 7);
+    case 'overdue': return due < t;
+    default: return true;
+  }
+}
+function lkFilters(prefix) {
+  const names = uniq(S.data.employees.filter(e => e.Active).map(e => e.ChecklistName || e.Name));
+  const depts = uniq(S.data.employees.map(e => e.Department).concat(S.data.schedules.map(s => s.dept)));
+  return { names, depts, html: (withRange) => `
+    <div class="lk-filters">
+      <div class="lk-sel"><select id="${prefix}Name"><option value="">Name</option>${names.map(n => `<option>${esc(n)}</option>`).join('')}</select></div>
+      <div class="lk-sel"><select id="${prefix}Dept"><option value="">Department</option>${depts.map(n => `<option>${esc(n)}</option>`).join('')}</select></div>
+      ${withRange ? `<div class="lk-sel"><select id="${prefix}Range">${RANGES.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>` : `<div class="lk-sel txt"><input id="${prefix}Q" placeholder="Search task…"></div>`}
+    </div>` };
+}
+
+S.clSel = new Set();
+VIEWS['cl/list'] = el => {
+  const F = lkFilters('cl');
+  el.innerHTML = `<div class="card" style="padding:22px 22px 8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><div class="lk-title">PC Checklist</div>
+      <button class="btn c" data-act="clSendRem" title="ONE email per person with all their pending tasks in the current filter — tick who gets it">${ic('send', 'sm')} Send Reminders <span class="num" id="clRemN"></span></button></div>
+    ${F.html(true)}
+    <div class="subbar" style="padding:0 0 14px">${segHtml('clStat', S.f.clStat, [['pending', 'Pending'], ['done', 'Done'], ['all', 'All']])}
+      <div class="inp-ic" style="min-width:240px;flex:1;max-width:380px">${ic('search')}<input class="inp outl" id="clQ" placeholder="Search task" value="${esc(S.f.clQ)}"></div></div>
+    <div class="bulkbar" id="clBulk"></div>
+    <div id="clt"></div></div>`;
+  const draw = () => {
+    const today = TODAY();
+    let list = S.data.checklist.filter(c => c.status !== 'Not Done' && c.status !== 'Cancelled');
+    if (S.f.clStat === 'pending') list = list.filter(c => c.status === 'Pending');
+    if (S.f.clStat === 'done') list = list.filter(c => c.status === 'Completed');
+    list = list.filter(c => inRange(c.due, S.f.clRange) && (!S.f.clName || clName(c.empId, c.name) === S.f.clName) && (!S.f.clDept || (c.dept || (empById(c.empId) || {}).Department) === S.f.clDept) && has(c.task + ' ' + personHay(c.empId, c.name), S.f.clQ));
+    list.sort((a, b) => b.due.localeCompare(a.due) || clName(a.empId).localeCompare(clName(b.empId)));   // newest first, like the old report (Planned ▾)
+    S.clFiltered = list;
+    const nP = list.filter(c => c.status === 'Pending').length;
+    if ($('#clRemN')) $('#clRemN').textContent = nP ? '(' + nP + ')' : '';
+    const per = 100, pages = Math.max(1, Math.ceil(list.length / per));
+    if (S.f.clPage >= pages) S.f.clPage = 0;
+    const from = S.f.clPage * per, slice = list.slice(from, from + per);
+    const vis = new Set(list.map(c => c.id)); [...S.clSel].forEach(id => { if (!vis.has(id)) S.clSel.delete(id); });
+    const allOn = slice.length && slice.every(c => S.clSel.has(c.id));
+    $('#clBulk').innerHTML = S.clSel.size ? `<b>${S.clSel.size}</b> selected<button class="btn o red sm" data-act="clBulkDel">${ic('trash', 'sm')} Delete selected</button><button class="btn ghost sm" data-act="clSelClear">Clear</button>` : '';
+    $('#clBulk').classList.toggle('on', !!S.clSel.size);
+    $('#clt').innerHTML = list.length ? `<div style="overflow-x:auto"><table class="tbl lk"><thead><tr><th><input type="checkbox" class="ck" id="clAll" title="Select this page" ${allOn ? 'checked' : ''}></th><th></th><th>Name</th><th>Department</th><th>Freq</th><th>Task</th><th>Planned ▾</th><th>Status</th><th>Reminder</th><th></th></tr></thead><tbody>${slice.map((c, i) => `
+      <tr class="${S.clSel.has(c.id) ? 'sel' : ''}"><td><input type="checkbox" class="ck" data-ck="${c.id}" ${S.clSel.has(c.id) ? 'checked' : ''}></td><td class="idx">${from + i + 1}.</td><td data-l="Name" class="nm">${esc(clName(c.empId, c.name))}${c.movedFrom ? `<div class="sub" title="Date was changed">moved from ${dmy(c.movedFrom)}</div>` : ''}</td><td data-l="Department">${esc(c.dept || (empById(c.empId) || {}).Department || '')}</td>
+      <td data-l="Freq">${esc(c.freq)}</td><td data-l="Task"><div class="task">${esc(c.task)}</div></td>
+      <td data-l="Planned" class="num" style="white-space:nowrap">${lkDate(c.due)}, ${clTime(c.planned)}</td>
+      <td data-l="Status">${c.status === 'Completed' ? statusOf(c) + `<div class="sub">${fmtDT(c.actual)}</div>` : statusOf(c)}</td>
+      <td data-l="Reminder" style="min-width:140px">${clReminderCell(c)}</td>
+      <td>${c.status === 'Pending' ? (c.due <= today ? `<button class="btn o sm" data-act="clDone" data-id="${c.id}">${ic('check', 'sm')} Done</button>` : '<span class="faint">upcoming</span>') : (c.proof ? proofLink(c.proof) : `<button class="btn ghost sm" data-act="clReopen" data-id="${c.id}">Reopen</button>`)}</td>
+      <td><div class="acts"><button class="icon-btn" data-act="clEdit" data-id="${c.id}" title="Edit (date, doer, task)">${ic('edit', 'sm')}</button><button class="icon-btn" data-act="clDelete" data-id="${c.id}" title="Delete this date">${ic('trash', 'sm')}</button></div></td></tr>`).join('')}</tbody></table></div>
+      <div class="pager"><span class="num">${from + 1} - ${Math.min(from + per, list.length)} / ${list.length}</span><button class="icon-btn" data-act="clPage" data-id="-1" ${S.f.clPage === 0 ? 'disabled' : ''}>${ic('left')}</button><button class="icon-btn" data-act="clPage" data-id="1" ${S.f.clPage >= pages - 1 ? 'disabled' : ''}>${ic('right')}</button></div>`
+      : emptyState('done', 'Nothing here', S.f.clStat === 'pending' ? 'No pending checklist task for this filter. 🎉' : 'Try another filter.');
+  };
+  const reset = () => { S.f.clPage = 0; draw(); };
+  bindSelect('clName', 'clName', reset); bindSelect('clDept', 'clDept', reset); bindSelect('clRange', 'clRange', reset);
+  bindInput('clQ', 'clQ', reset); bindSeg('clStat', 'clStat', reset);
+  $('#clt').addEventListener('change', e => {
+    const x = e.target;
+    if (x.id === 'clAll') { $$('#clt [data-ck]').forEach(b => { if (x.checked) S.clSel.add(b.dataset.ck); else S.clSel.delete(b.dataset.ck); }); draw(); }
+    else if (x.dataset.ck) { if (x.checked) S.clSel.add(x.dataset.ck); else S.clSel.delete(x.dataset.ck); draw(); }
+  });
+  draw();
+};
+
+function scheduleForm(s) {
+  const today = TODAY();
+  s = s || { freq: 'W', weekdays: [1], monthDay: '', start: today, end: '', task: '', empId: S.f.lastClEmp || '' };
+  const nth = s.freq === 'N' ? s.monthDay : 1;
+  return `
+    <div class="row2"><div class="field">${comboHtml('schEmp', s.empId)}</div>
+      <div class="field"><input class="inp" id="schDept" placeholder="Department" value="${esc(s.dept || (empById(s.empId) || {}).Department || '')}"></div></div>
+    <div class="field"><textarea class="inp" id="schTask" style="min-height:90px" placeholder="Describe the task (e.g. Data entry of purchase bills in ERP)">${esc(s.task)}</textarea></div>
+    <div class="field"><label>Frequency *</label>${segHtml('schFreq', s.freq, Object.entries(FREQ))}</div>
+    <div class="field" id="schWdBox"><label>On which day? *</label><div class="wd" id="schWd">${[1, 2, 3, 4, 5, 6, 7].map(d => `<button type="button" data-d="${d}" class="${(s.weekdays || []).includes(d) ? 'on' : ''}">${WD[d]}</button>`).join('')}</div><div class="help">Sunday / holiday dates move to the previous working day (e.g. Sunday → Saturday), same as the old system.</div></div>
+    <div class="field" id="schNthBox"><label>Which week of the month? *</label><select class="inp" id="schNth" style="max-width:260px">${[[1, '1st'], [2, '2nd'], [3, '3rd'], [4, '4th'], [5, 'Last']].map(([v, l]) => `<option value="${v}" ${+nth === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    <div class="field" id="schMdBox"><label>Day of month *</label><select class="inp" id="schMd" style="max-width:260px">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('')}<option value="L">Last day</option></select></div>
+    <div class="row2"><div class="field"><label>Start date *</label><input type="date" class="inp" id="schStart" value="${esc(s.start || today)}"></div>
+      <div class="field"><label>End date (optional)</label><input type="date" class="inp" id="schEnd" value="${esc(s.end || '')}"></div></div>
+    <div class="preview" id="schPrev"><span class="muted">Next dates will appear here…</span></div>`;
+}
+function bindScheduleForm(s) {
+  let freq = (s && s.freq) || 'W';
+  $('#schMd').value = s && s.monthDay && s.freq !== 'N' ? String(s.monthDay) : String(Number(($('#schStart').value || TODAY()).slice(8, 10)));
+  const vis = () => {
+    $('#schWdBox').classList.toggle('hide', !['W', 'F', 'N'].includes(freq));
+    $('#schNthBox').classList.toggle('hide', freq !== 'N');
+    $('#schMdBox').classList.toggle('hide', !['M', 'Q', 'Y'].includes(freq));
+    if (freq === 'N') { const on = $$('#schWd button.on'); on.slice(1).forEach(b => b.classList.remove('on')); }
+  };
+  let tm = null;
+  const preview = () => { clearTimeout(tm); tm = setTimeout(async () => {
+    try {
+      const r = await api('api_previewSchedule', readScheduleForm(true));
+      $('#schPrev').innerHTML = r.error ? `<span class="muted">${esc(r.error)}</span>` : `<b>${esc(r.desc)}</b><div class="dates">${r.dates.map(d => `<span class="chip acc">${fmtD(d, { weekday: 'short' })}</span>`).join('') || '<span class="muted">No dates in the next year</span>'}</div><div class="muted mt8" style="font-size:12.5px">Sundays and holidays already adjusted · reminder email on each due day at ${S.data.settings.REMINDER_HOUR}:00</div>`;
+    } catch (e) { $('#schPrev').innerHTML = `<span class="muted">${esc(e.message)}</span>`; }
+  }, 250); };
+  bindCombo('schEmp', e => { if (e && !$('#schDept').value) $('#schDept').value = e.Department || ''; });
+  $('#schFreq').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (!b) return; freq = b.dataset.k; $$('#schFreq button').forEach(x => x.classList.toggle('on', x === b)); vis(); preview(); });
+  $('#schWd').addEventListener('click', e => { const b = e.target.closest('[data-d]'); if (!b) return; if (freq === 'N') $$('#schWd button').forEach(x => x.classList.remove('on')); b.classList.toggle('on', freq === 'N' ? true : !b.classList.contains('on')); preview(); });
+  ['schMd', 'schStart', 'schEnd', 'schNth'].forEach(id => $('#' + id).addEventListener('change', preview));
+  vis(); preview();
+}
+function readScheduleForm(loose) {
+  const on = $('#schFreq button.on');
+  const f = { empId: comboVal('schEmp'), task: $('#schTask').value.trim(), dept: $('#schDept').value.trim(), freq: on ? on.dataset.k : '', weekdays: $$('#schWd button.on').map(b => +b.dataset.d), monthDay: $('#schMd').value, nth: $('#schNth').value, start: $('#schStart').value, end: $('#schEnd').value };
+  if (!loose) { if (!f.empId) throw new Error('Select the doer.'); if (!f.task) throw new Error('Describe the task.'); }
+  return f;
+}
+VIEWS['cl/add'] = el => {
+  el.innerHTML = `<div class="card"><div class="card-b" style="padding-top:18px">
+    <button class="back" data-route="cl/list">${ic('back', 'sm')} Back to Checklist</button>
+    <div class="card-h" style="padding:0 0 16px"><div><h2>Add Checklist Task</h2><div class="sub">Example: Mehtab · Data entry · every Monday. The doer gets an email now and on every due day.</div></div></div>
+    <form class="form" id="schForm" autocomplete="off" onsubmit="return false">${scheduleForm(null)}<button class="btn c lg block" id="schGo">Submit</button></form></div></div>`;
+  bindScheduleForm(null);
+  $('#schGo').addEventListener('click', e => quiet(busy(e.currentTarget, async () => {
+    const f = readScheduleForm(); const r = await api('api_addSchedule', f); S.f.lastClEmp = f.empId;
+    await load(); S.route = 'cl/schedules'; render(); toast(`Added · ${r.created} upcoming date(s) created`);
+  })));
+};
+function openScheduleModal(id) {
+  const s = S.data.schedules.find(x => x.id === id);
+  const ov = modal(mHead('Edit recurring task', 'Changes apply to upcoming dates only') + `<form class="mdl-b form" autocomplete="off" onsubmit="return false">${scheduleForm(s)}</form><div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="schSave">Save</button></div>`, { wide: true });
+  bindScheduleForm(s);
+  $('#schSave', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => { const f = readScheduleForm(); f.id = id; await api('api_updateSchedule', f); closeModal(); await refresh('Saved'); })));
+}
+
+VIEWS['cl/schedules'] = el => {
+  const F = lkFilters('rt');
+  const checkN = S.data.schedules.filter(s => !s.deleted && !s.ended && /CHECK/.test(s.notes)).length;
+  el.innerHTML = `<div class="card" style="padding:22px 22px 8px">
+    <div class="lk-title">Recurring Tasks</div>
+    ${checkN ? `<div class="note">${ic('alert', 'sm')}<span>${checkN} task(s) are marked <b>Please check</b> — their old frequency code was unusual. Open them with Edit and confirm the day.</span></div>` : ''}
+    ${F.html(false)}
+    <div class="subbar" style="padding:0 0 14px"><select class="inp outl" id="schFreqF" style="max-width:240px"><option value="">All frequencies</option>${Object.entries(FREQ).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>${segHtml('schShow', S.f.schShow || 'live', [['live', 'Running'], ['deleted', 'Deleted']])}<button class="btn c" data-route="cl/add">${ic('plus', 'sm')} Add Task</button></div>
+    <div id="scht"></div></div>`;
+  const draw = () => {
+    const delMode = S.f.schShow === 'deleted';
+    const list = S.data.schedules.filter(s => (delMode ? s.deleted : !s.deleted && !s.ended) && (!S.f.schFreq || s.freq === S.f.schFreq) && (!S.f.schName || clName(s.empId, s.name) === S.f.schName) && (!S.f.schDept || s.dept === S.f.schDept) && has(s.task + ' ' + personHay(s.empId, s.name), S.f.schQ))
+      .sort((a, b) => clName(a.empId).localeCompare(clName(b.empId)) || a.task.localeCompare(b.task));
+    $('#scht').innerHTML = list.length ? `<div style="overflow-x:auto"><table class="tbl lk"><thead><tr><th></th><th>Name</th><th>Department</th><th>Freq</th><th>Task</th><th>Repeats</th><th>Next Due</th><th></th></tr></thead><tbody>${list.map((s, i) => `
+      <tr style="${s.active ? '' : 'opacity:.5'}"><td class="idx">${i + 1}.</td><td data-l="Name" class="nm">${esc(clName(s.empId, s.name))}</td><td data-l="Department">${esc(s.dept)}</td><td data-l="Freq">${esc(s.freq)}</td>
+      <td data-l="Task"><div class="task">${esc(s.task)}</div>${/CHECK/.test(s.notes) ? `<div class="sub"><span class="tag red" title="${esc(s.notes)}">Please check</span></div>` : ''}</td>
+      <td data-l="Repeats">${esc(s.desc)}${s.end ? `<div class="sub">until ${dmy(s.end)}</div>` : ''}</td>
+      <td data-l="Next Due" class="num" style="white-space:nowrap">${s.active ? (s.next ? dmy(s.next) : '—') : '<span class="st gray">Paused</span>'}</td>
+      <td>${delMode ? `<button class="btn o sm" data-act="schRestore" data-id="${s.id}">${ic('undo', 'sm')} Restore</button>` : `<div class="acts"><button class="btn o sm" data-act="schEdit" data-id="${s.id}">${ic('edit', 'sm')} Edit</button><button class="icon-btn" data-act="schToggle" data-id="${s.id}" title="${s.active ? 'Pause' : 'Resume'}">${ic(s.active ? 'pause' : 'play', 'sm')}</button><button class="icon-btn" data-act="schDelete" data-id="${s.id}" title="Delete">${ic('trash', 'sm')}</button></div>`}</td></tr>`).join('')}</tbody></table></div><div class="pager">${list.length} task${list.length > 1 ? 's' : ''}</div>` : emptyState('repeat', delMode ? 'No deleted recurring tasks' : 'No recurring tasks', delMode ? '' : 'Add one with “Add Task”.');
+  };
+  bindSelect('rtName', 'schName', draw); bindSelect('rtDept', 'schDept', draw); bindInput('rtQ', 'schQ', draw); bindSelect('schFreqF', 'schFreq', draw); bindSeg('schShow', 'schShow', draw); draw();
+};
+
+VIEWS['cl/history'] = el => {
+  const F = lkFilters('h');
+  el.innerHTML = `<div class="card" style="padding:22px 22px 8px">
+    <div class="lk-title">Checklist History</div>
+    ${F.html(false)}
+    <div class="subbar" style="padding:0 0 14px">${segHtml('hRes', S.f.hRes, [['done', 'Done'], ['on', 'On time'], ['late', 'Late'], ['proof', 'With proof'], ['missed', 'Not done'], ['deleted', 'Deleted']])}<span class="muted" style="font-size:13px">Last 45 days</span></div>
+    <div id="ht"></div></div>`;
+  const draw = () => {
+    const delMode = S.f.hRes === 'deleted';
+    let list = S.data.checklist.filter(c => (delMode ? c.status === 'Cancelled' : S.f.hRes === 'missed' ? c.status === 'Not Done' : c.status === 'Completed') && (!S.f.hName || clName(c.empId, c.name) === S.f.hName) && (!S.f.hDept || (c.dept || '') === S.f.hDept) && has(c.task + ' ' + personHay(c.empId, c.name), S.f.hQ));
+    if (S.f.hRes === 'on') list = list.filter(c => c.onTime === 'Yes'); if (S.f.hRes === 'late') list = list.filter(c => c.onTime === 'No'); if (S.f.hRes === 'proof') list = list.filter(c => c.proof);
+    list.sort((a, b) => delMode ? (b.deleted || b.due).localeCompare(a.deleted || a.due) : (b.actual || b.due).localeCompare(a.actual || a.due));
+    if (delMode) {
+      $('#ht').innerHTML = list.length ? `<div style="overflow-x:auto"><table class="tbl lk"><thead><tr><th></th><th>Name</th><th>Task</th><th>Planned</th><th>Was</th><th>Deleted</th><th>Reason</th><th></th></tr></thead><tbody>${list.slice(0, 500).map((c, i) => `
+        <tr><td class="idx">${i + 1}.</td><td data-l="Name" class="nm">${esc(clName(c.empId, c.name))}</td><td data-l="Task"><div class="task">${esc(c.task)}</div></td><td data-l="Planned" class="num">${dmy(c.due)}</td>
+        <td data-l="Was">${esc(c.prevStatus || 'Pending')}</td><td data-l="Deleted" class="num" style="white-space:nowrap">${c.deleted ? fmtDT(c.deleted) : '—'}</td><td data-l="Reason">${esc(c.deletedReason) || '<span class="faint">—</span>'}</td>
+        <td><button class="btn o sm" data-act="clRestore" data-id="${c.id}">${ic('undo', 'sm')} Restore</button></td></tr>`).join('')}</tbody></table></div><div class="pager">${list.length} deleted</div>` : emptyState('trash', 'No deleted checklist items');
+      return;
+    }
+    $('#ht').innerHTML = list.length ? `<div style="overflow-x:auto"><table class="tbl lk"><thead><tr><th></th><th>Name</th><th>Department</th><th>Freq</th><th>Task</th><th>Planned</th><th>Actual</th><th>Result</th><th>Proof</th><th></th></tr></thead><tbody>${list.slice(0, 500).map((c, i) => `
+      <tr><td class="idx">${i + 1}.</td><td data-l="Name" class="nm">${esc(clName(c.empId, c.name))}</td><td data-l="Department">${esc(c.dept)}</td><td data-l="Freq">${esc(c.freq)}</td><td data-l="Task"><div class="task">${esc(c.task)}</div></td>
+      <td data-l="Planned" class="num">${dmy(c.due)}</td><td data-l="Actual" class="num" style="white-space:nowrap">${fmtDT(c.actual)}</td><td data-l="Result">${statusOf(c)}${c.movedFrom ? `<div class="sub">moved from ${dmy(c.movedFrom)}</div>` : ''}</td><td data-l="Proof">${proofLink(c.proof)}</td>
+      <td><div class="acts"><button class="icon-btn" data-act="clEdit" data-id="${c.id}" title="Edit (dates, doer)">${ic('edit', 'sm')}</button><button class="icon-btn" data-act="clDelete" data-id="${c.id}" title="Delete">${ic('trash', 'sm')}</button></div></td></tr>`).join('')}</tbody></table></div><div class="pager">${list.length} item${list.length > 1 ? 's' : ''}</div>` : emptyState('done', 'Nothing here yet');
+  };
+  bindSelect('hName', 'hName', draw); bindSelect('hDept', 'hDept', draw); bindInput('hQ', 'hQ', draw); bindSeg('hRes', 'hRes', draw); draw();
+};
+
+/* =====================================================================
+ * EM SCORE (purple) — the same columns and formula as the original "EM Scoring Dashboard → Dashboard (weekly)"
+ *   Work Completion = ROUND(done ÷ planned × 100 − 100, 2) · Work Done On Time = ROUND(on time ÷ done × 100 − 100, 2)
+ *   Average (FMS) = (sum of the WC + WOT of every FMS) ÷ 2 · Final = FMS × 80% + Delegation × 20% · 0 best, −100 worst
+ * ===================================================================== */
+S.em = {};
+const scCls = v => v === 'N/A' || v === '' || v == null ? 'n' : v >= -10 ? 'g' : v >= -25 ? 'y' : v >= -50 ? 'o' : 'r';
+const scFmt = v => v === 'N/A' || v === '' || v == null ? 'N/A' : (Math.round(v * 100) / 100).toFixed(2) + '%';
+const scChip = (v, big) => v === '' || v == null ? '<span class="muted">—</span>' : `<span class="sc ${scCls(v)} ${big ? 'big' : ''}">${scFmt(v)}</span>`;
+const emIconHtml = i => !i ? '' : i === 'No Tasks' ? '<span class="emi n">No Tasks</span>' : `<span class="emi ${i === '✓' ? 'g' : i === '✗' ? 'r' : 'b'}" title="${i === '✓' ? 'all on time' : i === '✗' ? 'nothing on time' : 'some late / not done'}">${i}</span>`;
+function emSourceNote(r) {
+  const e = r.ext;
+  if (!e) return `<div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span><b>Factory / ALCO / D2C / Hiring / Firing</b> are only in <b>Last Week</b> — their own sheets calculate the previous week only. Here: Office PC Checklist + Delegation, live up to today.</span></div>`;
+  if (e.error && !e.at) return `<div class="note warn" style="margin:0 16px 10px">${ic('alert', 'sm')}<span><b>Factory / ALCO / D2C / Hiring / Firing not available:</b> ${esc(e.error)}</span></div>`;
+  return `<div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span>Office checklist + Delegation from this app · <b>Factory / ALCO / D2C / Hiring / Firing</b> read from the original EM Scoring Dashboard${e.at ? ' (' + esc(e.at) + ')' : ''}.` +
+    (e.stale && e.stale.length ? ` <b style="color:var(--red)">Not updated there yet:</b> ${esc(e.stale.join(' · '))} — those columns fill in automatically once the original recalculates.` : '') +
+    (e.error ? ` <b style="color:var(--red)">Last read failed:</b> ${esc(e.error)}` : '') + '</span></div>';
+}
+/* the 10 columns of the EM sheet (same design as before; numbers = the original dashboard's method) */
+const emWcShow = x => x.wc === '' || x.wc == null ? x.other.d2c.wc : x.wc;   // D2C people: their D2C FMS numbers
+const emWotShow = x => x.wc === '' || x.wc == null ? x.other.d2c.wot : x.wot;
+function emView(key) {
+  return el => {
+    const draw = () => {
+      const r = S.em[key];
+      if (!r) { el.innerHTML = '<div class="card"><div class="boot" style="min-height:240px"><div class="spinner"></div><div>Calculating EM Score…</div></div></div>'; return; }
+      const P = r.period;
+      let rows = r.rows.filter(x => has(x.empId + ' ' + x.name + ' ' + x.location, S.f.emQ));
+      if (S.f.emOnly !== 'all') rows = rows.filter(x => x.final !== 'N/A');
+      const scored = r.rows.filter(x => typeof x.final === 'number');
+      const avg = scored.length ? scored.reduce((s, x) => s + x.final, 0) / scored.length : 'N/A';
+      const best = scored.filter(x => x.final === 0).length, weak = scored.filter(x => x.final < -50).length;
+      let lastLoc = null;
+      el.innerHTML = `
+      <div class="kpis">
+        <div class="kpi"><div class="l">Period</div><div class="v" style="font-size:20px">${esc(P.title)}</div><div class="s">${dmy(P.from)} – ${dmy(P.to)}</div></div>
+        <div class="kpi"><div class="l">Average final score</div><div class="v num">${scChip(avg === 'N/A' ? avg : Math.round(avg * 100) / 100, true)}</div><div class="s">${scored.length} people with tasks</div></div>
+        <div class="kpi" style="border-top-color:var(--green)"><div class="l">Perfect (0%)</div><div class="v num">${best}</div><div class="s">all done, all on time</div></div>
+        <div class="kpi" style="border-top-color:var(--red)"><div class="l">Below −50%</div><div class="v num" style="${weak ? 'color:var(--red)' : ''}">${weak}</div><div class="s">need attention</div></div>
+      </div>
+      <div class="card">
+        <div class="card-h em-top"><div><h2>EM Score — ${esc(P.title)}</h2><div class="sub">Live from Delegation + PC Checklist · click a person for the task list · ✏️ to correct counts${r.live && r.live.at ? ` · live sheet synced ${esc(r.live.at)}` : r.updatedAt ? ` · sheet tabs updated ${esc(r.updatedAt)}` : ''}</div>${r.live && r.live.error ? `<div class="sub" style="color:var(--red)">Live sheet not updated: ${esc(r.live.error)}</div>` : ''}</div>
+          <div class="btns">${r.live && r.live.url ? `<a class="btn o" href="${esc(r.live.url)}" target="_blank" rel="noopener" title="${r.live.error ? esc(r.live.error) : 'Live sheet in Drive' + (r.live.at ? ' · synced ' + esc(r.live.at) : '')}">${ic('file', 'sm')} Live sheet${r.live.error ? ' ⚠' : ''}</a>` : ''}<a class="btn ghost" href="${esc(r.sheetUrl)}" target="_blank" rel="noopener">Database</a><button class="btn o" data-act="emDownload" data-id="${esc(key)}" title="Excel file: score, per system, every task, corrections">${ic('download', 'sm')} Download Excel</button><button class="btn c" data-act="emWrite">${ic('refresh', 'sm')} Update sheet now</button></div></div>
+        <div class="em-formula">
+          <div><b>Work Completion</b> = done ÷ assigned × 100 − 100</div>
+          <div><b>Work Done On Time</b> = done by the planned date &amp; time ÷ done × 100 − 100 (late work is <b>not</b> on time) · <b>Tasks Completed</b> = done on time</div>
+          <div><b>Final Score</b> = PC Checklist × 80% + Delegation × 20% · <b>0</b> = best, <b>−100</b> = worst</div>
+        </div>
+        ${emSourceNote(r)}
+        <div class="toolbar" style="grid-template-columns:1fr auto">${searchBox('emQ', 'Search name, ID or location', S.f.emQ, 'user')}${segHtml('emOnly', S.f.emOnly, [['scored', 'With tasks'], ['all', 'All employees']])}</div>
+        ${rows.length ? `<div class="tbl-wrap"><table class="tbl em"><thead><tr><th>EmpID</th><th>Name</th><th>Location</th><th>Final Score</th><th>Tasks Assigned</th><th>Tasks Completed</th><th>Work Completion</th><th>Work Done On Time</th><th>Delegation</th><th>PC Checklist</th><th></th></tr></thead><tbody>${rows.map(x => {
+          const head = x.location !== lastLoc ? `<tr class="loc"><td colspan="11">${esc(x.location || 'Other')}</td></tr>` : ''; lastLoc = x.location;
+          return head + `<tr data-act="emRow" data-id="${esc(key + '|' + x.empId)}"><td data-l="EmpID" class="num">${esc(x.empId)}</td><td data-l="Name"><b style="font-weight:500">${esc(x.name)}</b>${x.inMaster ? '' : '<div class="sub">not in Master doer</div>'}${x.adj && x.adj.length ? `<div class="sub"><span class="tag violet" title="Manually corrected">corrected ×${x.adj.length}</span></div>` : ''}</td><td data-l="Location">${esc(x.location)}</td>
+            <td data-l="Final Score">${scChip(x.final, true)}</td><td data-l="Assigned" class="num">${x.assigned === '' ? '—' : x.assigned}</td><td data-l="Completed" class="num">${x.completed === '' ? '—' : x.completed}</td>
+            <td data-l="Work Completion">${scChip(emWcShow(x))}</td><td data-l="On Time">${scChip(emWotShow(x))}</td><td data-l="Delegation">${scChip(x.delAvg)}</td><td data-l="PC Checklist">${scChip(x.fms)}</td><td><button class="icon-btn" data-act="emEdit" data-id="${esc(key + '|' + x.empId)}" title="Edit counts (with reason)">${ic('edit', 'sm')}</button></td></tr>`; }).join('')}</tbody></table></div>`
+          : emptyState('chart', 'Nobody to show', S.f.emOnly !== 'all' ? 'No one had a task due in this period yet. Choose "All employees" to see everyone.' : 'Try another search.')}
+        <div class="foot em-legend"><span class="sc g">0 to −10</span><span class="sc y">to −25</span><span class="sc o">to −50</span><span class="sc r">below −50</span><span class="sc n">N/A</span> · N/A = no task due in this period · tasks due today count only once they are done</div>
+      </div>`;
+      bindInput('emQ', 'emQ', draw); bindSeg('emOnly', 'emOnly', draw);
+      const q = $('#emQ'); if (q && S.f.emQ) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+    };
+    if (!S.f.emOnly) S.f.emOnly = 'scored';
+    draw();
+    if (!S.em[key]) api('api_emScore', key).then(r => { S.em[key] = r; if (S.route === 'em/' + key) draw(); }).catch(e => { el.innerHTML = `<div class="card"><div class="boot" style="min-height:200px"><div>${esc(e.message)}</div></div></div>`; });
+  };
+}
+/* ---------- EM Score → real Excel file (.xlsx), built in the browser (no extra permission, works offline) ---------- */
+const XL = (() => {
+  const enc = new TextEncoder();
+  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  const zip = files => {   // stored (no compression) zip — always valid, Excel / Google Sheets / LibreOffice open it
+    const parts = [], central = []; let off = 0;
+    files.forEach(f => {
+      const name = enc.encode(f.name), data = enc.encode(f.data), crc = crc32(data);
+      const h = new DataView(new ArrayBuffer(30));
+      [[0, 0x04034b50, 4], [4, 20, 2], [6, 0x0800, 2], [8, 0, 2], [10, 0, 2], [12, 0x21, 2], [14, crc, 4], [18, data.length, 4], [22, data.length, 4], [26, name.length, 2], [28, 0, 2]].forEach(([o, v, n]) => n === 4 ? h.setUint32(o, v, true) : h.setUint16(o, v, true));
+      parts.push(new Uint8Array(h.buffer), name, data);
+      const c = new DataView(new ArrayBuffer(46));
+      [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0x0800, 2], [10, 0, 2], [12, 0, 2], [14, 0x21, 2], [16, crc, 4], [20, data.length, 4], [24, data.length, 4], [28, name.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, off, 4]].forEach(([o, v, n]) => n === 4 ? c.setUint32(o, v, true) : c.setUint16(o, v, true));
+      central.push(new Uint8Array(c.buffer), name);
+      off += 30 + name.length + data.length;
+    });
+    const cdSize = central.reduce((s, a) => s + a.length, 0);
+    const e = new DataView(new ArrayBuffer(22));
+    [[0, 0x06054b50, 4], [8, files.length, 2], [10, files.length, 2], [12, cdSize, 4], [16, off, 4]].forEach(([o, v, n]) => n === 4 ? e.setUint32(o, v, true) : e.setUint16(o, v, true));
+    return new Blob(parts.concat(central, [new Uint8Array(e.buffer)]), { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  };
+  const x = s => String(s == null ? '' : s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const col = i => { let s = ''; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+  // styles: 0 normal · 1 header · 2 title · 3 number 0.00 · 4 note (grey) · 5 group row
+  const STYLES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.00"/></numFmts>' +
+    '<fonts count="4"><font><sz val="10"/><name val="Arial"/></font><font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Arial"/></font><font><b/><sz val="14"/><name val="Arial"/></font><font><sz val="9"/><color rgb="FF616161"/><name val="Arial"/></font></fonts>' +
+    '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1E293B"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDE7F0"/></patternFill></fill></fills>' +
+    '<borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="6"><xf/><xf fontId="1" fillId="2" applyFont="1" applyFill="1"><alignment wrapText="1" vertical="center" horizontal="center"/></xf><xf fontId="2" applyFont="1"/><xf numFmtId="164" applyNumberFormat="1"/><xf fontId="3" applyFont="1"/><xf fillId="3" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+  const sheet = s => {   // s = {rows:[[v…]], styles:[rowStyle…], widths:[…], freeze}
+    const rows = s.rows.map((r, i) => '<row r="' + (i + 1) + '">' + r.map((v, j) => {
+      const ref = col(j) + (i + 1), st = s.styles && s.styles[i];
+      if (v === '' || v == null) return st ? '<c r="' + ref + '" s="' + st + '"/>' : '';
+      if (typeof v === 'number' && isFinite(v)) return '<c r="' + ref + '"' + (st ? ' s="' + st + '"' : Math.round(v) !== v ? ' s="3"' : '') + '><v>' + v + '</v></c>';
+      return '<c r="' + ref + '" t="inlineStr"' + (st ? ' s="' + st + '"' : '') + '><is><t xml:space="preserve">' + x(v) + '</t></is></c>';
+    }).join('') + '</row>').join('');
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      (s.freeze ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="' + s.freeze + '" topLeftCell="A' + (s.freeze + 1) + '" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' : '') +
+      (s.widths ? '<cols>' + s.widths.map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols>' : '') +
+      '<sheetData>' + rows + '</sheetData></worksheet>';
+  };
+  const book = sheets => {   // sheets = [{name, rows, …}]
+    const names = sheets.map((s, i) => (String(s.name).replace(/[\\\/?*\[\]:]/g, ' ').slice(0, 31) || 'Sheet' + (i + 1)));
+    const files = [
+      { name: '[Content_Types].xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' + sheets.map((_, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>' },
+      { name: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+      { name: 'xl/workbook.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + names.map((n, i) => '<sheet name="' + x(n) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map((_, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') + '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
+      { name: 'xl/styles.xml', data: STYLES },
+    ].concat(sheets.map((s, i) => ({ name: 'xl/worksheets/sheet' + (i + 1) + '.xml', data: sheet(s) })));
+    return zip(files);
+  };
+  return { book };
+})();
+
+/** The EM Score of one period as an Excel file: "EM Score" in the original Dashboard (weekly) layout · per system · every task · corrections. */
+function emWorkbook(r) {
+  const P = r.period, num = v => v === 'N/A' || v === '' || v == null ? (v == null ? '' : v) : Number(v);
+  const range = dmy(P.from) + ' – ' + dmy(P.to);
+  const head = ['EmpID', 'Name', 'Location', 'Final Score', 'Number of Tasks Assigned', 'Number of Tasks Completed', 'Work Completion', 'Work Done On Time', 'Delegation', 'PC Checklist'];
+  const src = r.ext ? (r.ext.error && !r.ext.at ? '  ·  Factory / ALCO / D2C / Hiring / Firing NOT available: ' + r.ext.error : '') : '';
+  const sum = { name: 'EM Score', rows: [['EM Score — ' + P.title + ' (' + range + ')'], ['Final Score = PC Checklist × 80% + Delegation × 20%  ·  0 = best, −100 = worst  ·  Tasks Completed = done on time  ·  late work is not on time  ·  N/A = no task due' + src + '  ·  downloaded ' + new Date().toLocaleString('en-GB')], [], head], styles: [2, 4, 0, 1], widths: [9, 26, 15, 11, 13, 13, 13, 13, 11, 12], freeze: 4 };
+  let last = null;
+  r.rows.forEach(z => {
+    if (z.location !== last) { sum.rows.push([z.location || 'Other', '', '', '', '', '', '', '', '', '']); sum.styles.push(5); last = z.location; }
+    sum.rows.push([z.empId, z.name, z.location, num(z.final), num(z.assigned), num(z.completed), num(emWcShow(z)), num(emWotShow(z)), num(z.delAvg), num(z.fms)]); sum.styles.push(0);
+  });
+  const det = { name: 'Per system', rows: [['EmpID', 'Name', 'Location', 'Checklist from', 'Checklist Assigned', 'Checklist Completed', 'Checklist On Time', 'Checklist Work Completion', 'Checklist Done On Time', 'D2C WC', 'D2C On Time', 'Hiring WC', 'Hiring On Time', 'Firing WC', 'Firing On Time', 'Average (FMS) 80%',
+    'Delegation Assigned', 'Delegation Completed', 'Delegation On Time', 'Delegation Work Completion', 'Delegation Done On Time', 'Average (Delegation) 20%', 'Final Score', 'Manual corrections']], styles: [1], widths: [9, 26, 15, 16].concat(Array(20).fill(12)), freeze: 1 };
+  r.rows.forEach(z => det.rows.push([z.empId, z.name, z.location, z.cl.src === 'original' ? 'Original dashboard' : z.cl.src === 'both' ? 'App + original' : 'App', z.cl.assigned, z.cl.completed, z.cl.onTime, num(z.wc), num(z.wot), num(z.other.d2c.wc), num(z.other.d2c.wot), num(z.other.hiring.wc), num(z.other.hiring.wot), num(z.other.firing.wc), num(z.other.firing.wot), num(z.fms),
+    z.del.assigned, z.del.completed, z.del.onTime, num(z.del.wc), num(z.del.wot), num(z.delAvg), num(z.final), (z.adj || []).length || '']));
+  const tasks = { name: 'Tasks', rows: [['EmpID', 'Name', 'System', 'Task ID', 'Task', 'Planned date', 'Done on', 'Result']], styles: [1], widths: [9, 24, 13, 11, 60, 13, 13, 16], freeze: 1 };
+  r.rows.forEach(z => (z.items || []).forEach(i => tasks.rows.push([z.empId, z.name, i.sys === 'cl' ? 'PC Checklist' : 'Delegation', i.ref, i.task, i.due ? dmy(i.due) : '', i.done ? dmy(i.done) : '', i.status])));
+  if (tasks.rows.length === 1) tasks.rows.push(['No task of this app was due in this period.']);
+  const adj = { name: 'Corrections', rows: [['Date', 'EmpID', 'Name', 'System', 'Assigned +/−', 'Completed +/−', 'On time +/−', 'Reason', 'Changed at', 'By']], styles: [1], widths: [12, 9, 24, 13, 12, 13, 12, 50, 18, 10], freeze: 1 };
+  r.rows.forEach(z => (z.adj || []).forEach(a => adj.rows.push([dmy(a.date), z.empId, z.name, a.sys === 'cl' ? 'PC Checklist' : 'Delegation', a.dA, a.dC, a.dT, a.reason, a.at, a.by])));
+  if (adj.rows.length === 1) adj.rows.push(['No manual corrections in this period.']);
+  return { blob: XL.book([sum, det, tasks, adj]), file: ('ZV EM Score - ' + P.title + ' (' + P.from + ' to ' + P.to + ').xlsx').replace(/[\\\/:*?"<>|]/g, '-') };
+}
+
+function emDownload(key, btn) {
+  const r = S.em[key];
+  if (!r) return toast('Please wait — the EM Score is still loading.');
+  try {
+    const w = emWorkbook(r);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(w.blob); a.download = w.file;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    toast('Downloaded: ' + w.file);
+  } catch (e) { toast('Download failed: ' + e.message + ' — use "Live sheet" → File → Download instead.'); }
+}
+
+VIEWS['em/last'] = emView('last');
+VIEWS['em/week'] = emView('week');
+VIEWS['em/month'] = emView('month');
+function openEmDetail(id) {
+  const [key, empId] = id.split('|'), r = S.em[key], x = r && r.rows.find(y => y.empId === empId);
+  if (!x) return;
+  const srcTxt = { original: 'from the original dashboard', both: 'this app + original dashboard', app: 'this app' };
+  const sysRow = (l, sub, s, wc, wot) => `<tr><td><b>${l}</b><div class="sub">${sub}</div></td><td class="num">${s ? s.assigned : '—'}</td><td class="num">${s ? s.completed : '—'}</td><td class="num">${s ? s.onTime : '—'}</td><td>${scChip(wc)}</td><td>${scChip(wot)}</td></tr>`;
+  const oth = (l, o) => typeof o.wc === 'number' || typeof o.wot === 'number' ? sysRow(l, 'FMS · from the original dashboard', null, o.wc, o.wot) : '';
+  const bad = (x.items || []).filter(i => i.status !== 'On time'), good = (x.items || []).filter(i => i.status === 'On time');
+  const itemRows = list => list.map(i => `<tr><td>${i.sys === 'cl' ? '<span class="st" style="background:#FFF3E0;color:#E65100">Checklist</span>' : '<span class="st acc">Delegation</span>'}</td><td><div class="task">${esc(i.task)}</div></td><td class="num">${dmy(i.due)}</td><td class="num">${i.done ? dmy(i.done) : '—'}</td><td>${i.status === 'On time' ? '<span class="st green">On time</span>' : /^Late/.test(i.status) ? `<span class="st amber">${esc(i.status)}</span>` : '<span class="st red">Not done</span>'}</td></tr>`).join('');
+  const th = '<thead><tr><th>System</th><th>Task</th><th>Due</th><th>Done</th><th>Result</th></tr></thead>';
+  modal(mHead(esc(x.name), `${esc(x.empId)} · ${esc(x.location)} · ${esc(r.period.title)} (${dmy(r.period.from)} – ${dmy(r.period.to)})`) + `
+    <div class="mdl-b">
+      <div class="em-kv"><div><div class="l">Final score</div>${scChip(x.final, true)}</div><div><div class="l">FMS 80% · Delegation 20%</div>${scChip(x.fms)} ${scChip(x.delAvg)}</div><div><div class="l">Checklist tasks</div><b class="num">${x.assigned === '' ? 0 : x.assigned}</b> assigned · <b class="num">${x.completed === '' ? 0 : x.completed}</b> on time ${emIconHtml(x.icon)}</div></div>
+      <div class="tbl-wrap" style="padding:0"><table class="tbl"><thead><tr><th>System</th><th>Assigned</th><th>Completed</th><th>On time</th><th>Work Completion</th><th>Done On Time</th></tr></thead><tbody>${sysRow('Checklist', 'FMS · ' + (srcTxt[x.cl.src] || 'this app'), x.cl, x.wc, x.wot)}${oth('D2C FMS', x.other.d2c)}${oth('Hiring & Induction', x.other.hiring)}${oth('Firing FMS', x.other.firing)}${sysRow('Delegation', 'weight 20%', x.del, x.del.wc, x.del.wc === 'N/A' ? 'N/A' : x.del.wot)}</tbody></table></div>
+      <div class="muted" style="font-size:12.5px;margin:8px 0 14px">Average (FMS) = (sum of the FMS Work Completion + On Time values) ÷ 2 = ${scFmt(x.fms)} · Final = ${scFmt(x.fms)} × 80% + ${scFmt(x.delAvg)} × 20%${x.fms === 'N/A' || x.delAvg === 'N/A' ? ' (only one part has a score → that one is used)' : ''} = <b>${scFmt(x.final)}</b>. Delegation tasks loaded from the old app count only when planned on/after the import day (the old app kept no completion dates).</div>
+      ${bad.length ? `<div class="sec-t">Late or not done — ${bad.length}</div><div class="tbl-wrap" style="padding:0;max-height:300px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(bad)}</tbody></table></div>` : ((x.items || []).length ? '<div class="note info" style="margin:0">Everything done on time 🎉</div>' : '<div class="muted">' + (x.cl.src === 'original' ? 'The checklist of this person runs in another sheet — the numbers above come from the original dashboard.' : 'No task of this app was due in this period.') + '</div>')}
+      ${good.length ? `<details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Done on time — ${good.length}</summary><div class="tbl-wrap" style="padding:0;max-height:260px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(good)}</tbody></table></div></details>` : ''}
+    </div>
+    <div class="mdl-f"><button class="btn o" data-act="emEdit" data-id="${esc(id)}">${ic('edit', 'sm')} Edit counts</button><button class="btn c" data-act="close">Close</button></div>`, { wide: true });
+}
+
+/*
+ * EM edit — set the correct totals for one person (per system) in this period, with a reason.
+ * Saved as a correction (delta) dated inside the period, so it counts in every period that contains that date
+ * and survives any recalculation. Undo removes it. Preview is the same formula as the server.
+ */
+const emR2 = x => (x < 0 ? -1 : 1) * Math.round(Math.abs(x) * 100 + 1e-9) / 100;
+const emStatsC = (a, c, t) => {
+  a = Math.max(0, a); c = Math.min(Math.max(0, c), a); t = Math.min(Math.max(0, t), c);
+  const wc = a ? emR2(c / a * 100 - 100) : 'N/A', wot = c ? emR2(t / c * 100 - 100) : 'N/A';
+  return { wc, wot, score: a ? emR2((wc + (wot === 'N/A' ? 0 : wot)) / 2) : 'N/A' };
+};
+/** Final of row x with new checklist / delegation stats — the same as emFms_ + emFinal_ on the server. */
+const emFinalC = (x, cl, del) => {
+  const loc = x.location, isN = v => typeof v === 'number' && isFinite(v);
+  const parts = [cl.wc, cl.wc === 'N/A' ? 'N/A' : cl.wot, x.other.d2c.wc, x.other.d2c.wot, x.other.hiring.wc, x.other.hiring.wot, x.other.firing.wc, x.other.firing.wot].filter(isN);
+  const fms = loc === 'Delegation' || loc === 'AI Automation' || !parts.length ? 'N/A' : parts.reduce((s, v) => s + v, 0) / 2;
+  const d = del.score;
+  if (loc === 'Delegation') return d;
+  return fms === 'N/A' ? d : d === 'N/A' ? emR2(fms) : emR2(fms * 0.8 + d * 0.2);
+};
+function openEmEdit(id) {
+  const [key, empId] = id.split('|'), r = S.em[key], x = r && r.rows.find(y => y.empId === empId);
+  if (!x) return;
+  const P = r.period;
+  const inp = (sys, f, v) => `<input type="number" class="inp num" min="0" max="5000" step="1" id="emE_${sys}_${f}" value="${v}" style="max-width:96px">`;
+  const sysRow = (sys, l) => `<tr><td><b>${l}</b><div class="sub">now ${x[sys].assigned} / ${x[sys].completed} / ${x[sys].onTime}</div></td><td>${inp(sys, 'a', x[sys].assigned)}</td><td>${inp(sys, 'c', x[sys].completed)}</td><td>${inp(sys, 't', x[sys].onTime)}</td><td id="emE_${sys}_s"></td></tr>`;
+  const adjList = (x.adj || []).map(a => `<tr><td class="num">${dmy(a.date)}</td><td>${a.sys === 'cl' ? 'PC Checklist' : 'Delegation'}</td><td class="num">${[a.dA, a.dC, a.dT].map(v => (v > 0 ? '+' : '') + v).join(' / ')}</td><td>${esc(a.reason)}<div class="sub">${esc(a.at || '')}</div></td><td><button class="btn ghost sm" data-undo="${esc(a.id)}">${ic('undo', 'sm')} Undo</button></td></tr>`).join('');
+  const ov = modal(mHead('Edit EM Score — ' + esc(x.name), `${esc(x.empId)} · ${esc(P.title)} (${dmy(P.from)} – ${dmy(P.to)})`) + `
+    <form class="mdl-b form" autocomplete="off" onsubmit="return false">
+      <div class="note info" style="margin:0 0 12px">${ic('alert', 'sm')}<span>Type the <b>correct totals</b>. The tasks themselves are not changed — a correction with your reason is saved, the score and the live sheet re-calculate at once, and you can <b>Undo</b> it any time. To fix one task (wrong date, done earlier, wrong doer) better use Edit on that task.</span></div>
+      <div class="tbl-wrap" style="padding:0"><table class="tbl"><thead><tr><th>System</th><th>Assigned</th><th>Completed</th><th>On time</th><th>Score</th></tr></thead><tbody>${sysRow('cl', 'PC Checklist')}${sysRow('del', 'Delegation')}</tbody></table></div>
+      <div class="em-kv" style="margin-top:12px"><div><div class="l">Final score now</div>${scChip(x.final, true)}</div><div><div class="l">After saving</div><span id="emE_fin"></span></div><div><div class="l">Counts on date</div><input type="date" class="inp" id="emE_date" value="${P.from}" min="${P.from}" max="${P.to}"></div></div>
+      <div class="muted" style="font-size:12.5px;margin:-6px 0 10px">The correction is dated ${dmy(P.from)} by default — it also shows in every other period that contains this date (e.g. This Month).</div>
+      <div class="field"><label>Reason *</label><textarea class="inp" id="emE_why" rows="2" maxlength="300" placeholder="e.g. 2 tasks were given by mistake · done on time but marked late"></textarea></div>
+      <div class="cthint warn" id="emE_err" style="display:none"></div>
+      ${adjList ? `<div class="sec-t" style="margin-top:14px">Corrections in this period — ${x.adj.length}</div><div class="tbl-wrap" style="padding:0"><table class="tbl"><thead><tr><th>Date</th><th>System</th><th>Change (A / C / T)</th><th>Reason</th><th></th></tr></thead><tbody>${adjList}</tbody></table></div>` : ''}
+    </form>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="emE_go">Save &amp; re-calculate</button></div>`, { wide: true });
+  const val = (sys, f) => { const v = $(`#emE_${sys}_${f}`).value; return v === '' ? NaN : Number(v); };
+  const read = sys => ({ a: val(sys, 'a'), c: val(sys, 'c'), t: val(sys, 't') });
+  const check = sys => { const v = read(sys), L = sys === 'cl' ? 'PC Checklist' : 'Delegation';
+    for (const [k, n] of [['a', 'Assigned'], ['c', 'Completed'], ['t', 'On time']]) if (!Number.isInteger(v[k]) || v[k] < 0 || v[k] > 5000) return `${L}: ${n} must be a whole number from 0.`;
+    if (v.c > v.a) return `${L}: Completed cannot be more than Assigned.`;
+    if (v.t > v.c) return `${L}: On time cannot be more than Completed.`;
+    return ''; };
+  const changed = sys => { const v = read(sys); return v.a !== x[sys].assigned || v.c !== x[sys].completed || v.t !== x[sys].onTime; };
+  const upd = () => {
+    const err = check('cl') || check('del');
+    $('#emE_err').style.display = err ? '' : 'none'; $('#emE_err').textContent = err;
+    const sc = {};
+    ['cl', 'del'].forEach(sys => { const v = read(sys); sc[sys] = err ? null : emStatsC(v.a, v.c, v.t); $(`#emE_${sys}_s`).innerHTML = sc[sys] ? scChip(sc[sys].score) + (changed(sys) ? ' <span class="tag violet">changed</span>' : '') : '—'; });
+    $('#emE_fin').innerHTML = err ? '—' : scChip(emFinalC(x, sc.cl, sc.del), true);
+    $('#emE_go').disabled = !!err || !(changed('cl') || changed('del'));
+    return err;
+  };
+  ov.addEventListener('input', e => { if (/^emE_(cl|del)_/.test(e.target.id)) upd(); });
+  ov.addEventListener('click', e => {
+    const u = e.target.closest('[data-undo]'); if (!u) return;
+    quiet(busy(u, async () => { const nr = await api('api_emRemoveAdjust', u.dataset.undo, key); S.em = { [key]: nr }; closeModal(); VIEWS[S.route] && VIEWS[S.route]($('#view')); openEmEdit(id); toast('Correction undone — score re-calculated' + syncNote(nr)); }));
+  });
+  $('#emE_go', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => {
+    if (upd()) throw new Error($('#emE_err').textContent);
+    const why = $('#emE_why').value.trim();
+    if (why.length < 3) { $('#emE_why').focus(); throw new Error('Please write a reason.'); }
+    const date = $('#emE_date').value || P.from;
+    if (date < P.from || date > P.to) throw new Error(`The date must be between ${dmy(P.from)} and ${dmy(P.to)}.`);
+    let nr = null;
+    for (const sys of ['cl', 'del']) if (changed(sys)) { const v = read(sys); nr = await api('api_emAdjust', { key, empId, sys, assigned: v.a, completed: v.c, onTime: v.t, date, reason: why }); }
+    S.em = { [key]: nr }; closeModal(); VIEWS[S.route] && VIEWS[S.route]($('#view'));
+    toast(x.name + ' re-calculated' + syncNote(nr));
+  })));
+  upd();
+}
+const syncNote = r => r && r.sync && r.sync.error ? ' · live sheet NOT updated: ' + r.sync.error : r && r.live && r.live.error ? ' · live sheet: ' + r.live.error : ' · live sheet updated';
+
+/* =====================================================================
+ * EMPLOYEES & SETTINGS
+ * ===================================================================== */
+VIEWS['set/employees'] = el => {
+  const noMail = S.data.employees.filter(e => e.Active && e.emailHealth && (e.emailHealth.s === 'missing' || e.emailHealth.s === 'invalid')).length;
+  const shared = S.data.employees.filter(e => e.Active && e.emailHealth && (e.emailHealth.s === 'shared' || e.emailHealth.shared)).length;
+  el.innerHTML = `${noMail ? `<div class="note">${ic('alert', 'sm')}<span><b>${noMail} active person(s) have no valid email.</b> Emails to them are <b>held</b> — fix the email with <b>Edit</b> and they go automatically.</span></div>` : ''}
+    ${shared ? `<div class="note info">${ic('mail', 'sm')}<span><b>${shared} people share an inbox with someone else.</b> They get <b>one combined email</b> that lists every person's tasks under their own name. Best practice: give each person their own email (Edit → Email).</span></div>` : ''}
+    <div class="card"><div class="card-h"><div><h2>Employees</h2><div class="sub">Saved once — used in both Delegation and PC Checklist</div></div><button class="btn c" data-act="empNew">${ic('plus', 'sm')} Add Employee</button></div>
+    <div class="toolbar"><div class="full">${searchBox('empQ', 'Search name, email, department or mobile', S.f.empQ)}</div></div><div id="et"></div></div>`;
+  const draw = () => {
+    const list = S.data.employees.filter(e => has(personHay(e.EmpID, e.Name), S.f.empQ)).sort((a, b) => (b.Active - a.Active) || a.Name.localeCompare(b.Name));
+    $('#et').innerHTML = list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Mobile</th><th>Email ID</th><th>Email check</th><th>Department</th><th>Last email</th><th>Status</th><th></th></tr></thead><tbody>${list.map(e => `
+      <tr style="${e.Active ? '' : 'opacity:.55'}"><td data-l="Name"><div style="display:flex;gap:10px;align-items:center">${avatar(e.Name)}<div><b style="font-weight:500">${esc(e.Name)}</b><div class="sub">${esc(e.EmpID)}${e.ChecklistName && e.ChecklistName !== e.Name ? ' · Checklist: ' + esc(e.ChecklistName) : ''}</div></div></div></td>
+      <td data-l="Mobile" class="num" style="white-space:nowrap">${esc(e.Phone) || '<span class="st red">missing</span>'}</td><td data-l="Email ID"><span class="mail">${e.Email ? esc(e.Email) : '—'}</span></td>
+      <td data-l="Email check" style="min-width:170px">${(() => { const h = e.emailHealth || { s: 'ok' }; if (!e.Active) return '<span class="faint">—</span>';
+        if (h.s === 'missing') return rmHtml('hold', 'Missing', 'add an email — nothing is sent');
+        if (h.s === 'invalid') return rmHtml('hold', 'Not valid', 'fix the email — nothing is sent');
+        if (h.s === 'shared' || h.shared) return rmHtml('soon', 'Shared inbox', 'with ' + (h.with || h.shared).join(', ') + ' · combined email');
+        return rmHtml('sent', 'OK', 'only this person'); })()}</td><td data-l="Department">${esc(e.Department) || '<span class="faint">—</span>'}</td>
+      <td data-l="Last email" style="white-space:nowrap">${e.lastMail ? (e.lastMail.test ? rmHtml('test', 'Not sent', 'Test mode — test copy only · ' + dmy(e.lastMail.t.slice(0, 10)) + ' · ' + e.lastMail.t.slice(11, 16)) : rmHtml('sent', 'Sent', dmy(e.lastMail.t.slice(0, 10)) + ' · ' + e.lastMail.t.slice(11, 16))) : '<span class="faint">none yet</span>'}</td>
+      <td data-l="Status">${e.Active ? '<span class="st green">Active</span>' : '<span class="st gray">Inactive</span>'}</td>
+      <td><div class="acts"><button class="btn o sm" data-act="empEdit" data-id="${esc(e.EmpID)}">${ic('edit', 'sm')} Edit</button><button class="icon-btn" data-act="empLink" data-id="${esc(e.EmpID)}" title="Copy personal task link">${ic('link', 'sm')}</button>${e.Active ? `<button class="icon-btn" data-act="empRemove" data-id="${esc(e.EmpID)}" title="Remove (set inactive)">${ic('trash', 'sm')}</button>` : ''}</div></td></tr>`).join('')}</tbody></table></div><div class="foot">${list.length} people</div>` : emptyState('users', 'No employees');
+  };
+  bindInput('empQ', 'empQ', draw); draw();
+};
+function openEmployeeModal(id) {
+  const e = id ? empById(id) : { EmpID: '', Name: '', DelegationName: '', ChecklistName: '', Email: '', Phone: '', Department: '', Location: '', Active: true };
+  const ov = modal(mHead(id ? 'Edit Employee' : 'Add Employee', id ? esc(e.EmpID) : 'Used in both Delegation and PC Checklist') + `
+    <div class="mdl-b form">
+      <div class="row2"><div class="field"><label>Full name *</label><input class="inp" id="eName" value="${esc(e.Name)}" autofocus></div>
+        <div class="field"><label>Email *</label><input class="inp" id="eEmail" type="email" value="${esc(e.Email)}"></div></div>
+      <div class="row2"><div class="field"><label>Mobile number</label><input class="inp" id="ePhone" value="${esc(e.Phone)}"></div>
+        <div class="field"><label>Department</label><input class="inp" id="eDept" value="${esc(e.Department)}"></div></div>
+      <div class="row2"><div class="field"><label>Short name in PC Checklist</label><input class="inp" id="eCl" value="${esc(e.ChecklistName)}" placeholder="Same as full name"><div class="help">e.g. full name "Muffaddal Lakdawala", checklist name "Muffi"</div></div><div></div></div>
+      <label class="switch"><input type="checkbox" id="eActive" ${e.Active ? 'checked' : ''}><span class="t"></span> Active (inactive people get no new tasks or reminders)</label>
+    </div>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="eSave">Save</button></div>`, { wide: true });
+  $('#eSave', ov).addEventListener('click', ev => quiet(busy(ev.currentTarget, async () => {
+    await api('api_saveEmployee', { _existing: !!id, EmpID: id || '', Name: $('#eName').value, Email: $('#eEmail').value, Phone: $('#ePhone').value, Department: $('#eDept').value, Location: e.Location, DelegationName: $('#eName').value, ChecklistName: $('#eCl').value, Active: $('#eActive').checked });
+    closeModal(); await refresh(id ? 'Saved' : 'Employee added');
+  })));
+}
+
+VIEWS['set/holidays'] = el => {
+  const today = TODAY(), list = S.data.holidays.slice().sort((a, b) => a.date.localeCompare(b.date));
+  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>Holidays</h2><div class="sub">Sundays are always off. On a holiday, daily checklist tasks are skipped and other checklist tasks move to the previous working day.</div></div></div>
+    <form class="toolbar" id="holForm" style="grid-template-columns:200px 1fr auto"><input type="date" class="inp outl" id="holDate" min="${today}"><input class="inp outl" id="holName" placeholder="Holiday name (e.g. Diwali)"><button class="btn c" id="holGo">Add</button></form>
+    ${list.length ? list.map(h => `<div class="li" style="${h.date < today ? 'opacity:.5' : ''}"><span class="num" style="width:96px">${dmy(h.date)}</span><div class="tx"><b>${esc(h.name)}</b><small>${wdName(h.date)}</small></div><button class="icon-btn" data-act="holDel" data-id="${h.date}" title="Remove">${ic('trash', 'sm')}</button></div>`).join('') : emptyState('cal', 'No holidays added')}<div style="height:6px"></div></div>`;
+  $('#holForm').addEventListener('submit', e => { e.preventDefault(); quiet(busy($('#holGo'), async () => { const d = $('#holDate').value; if (!d) throw new Error('Choose a date.'); await api('api_addHoliday', d, $('#holName').value || 'Holiday'); await refresh('Holiday added'); })); });
+};
+
+VIEWS['set/email'] = el => {
+  const m = S.data.mail;
+  const KIND = { DEL_ASSIGN: 'New task', DEL_REVISE: 'Date revised', DEL_REMIND: '2-day reminder', DEL_NUDGE: 'Follow-up', CL_TODAY: 'Checklist due today', CL_NUDGE: 'Checklist reminder', CL_ASSIGN: 'New checklist task' };
+  el.innerHTML = `<div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+      <div class="kpi"><div class="l">Emails left today</div><div class="v num">${m.quota}</div><div class="s">Gmail daily limit</div></div>
+      <div class="kpi"><div class="l">Waiting to send</div><div class="v num">${m.queued}</div><div class="s">sent every 10 minutes</div></div>
+      <div class="kpi"><div class="l">Tomorrow ${esc(S.data.settings.REMINDER_HOUR)}:00 run</div><div class="v num">${m.forecast ? m.forecast[0].total : '—'}</div><div class="s">${m.forecast ? (m.forecast[0].autoMail === 'off' ? 'Delegation automail is OFF' : m.forecast[0].delegation + ' delegation reminder(s) · checklist: manual only') : ''}${m.forecast && m.forecast[0].total > m.quota ? ' · <b style="color:var(--red)">above the daily limit</b>' : ''}</div></div></div>
+    ${(m.held || []).length ? `<div class="card" style="margin-bottom:20px"><div class="card-h"><div><h2>On hold — ${m.held.length}</h2><div class="sub">Not sent, to protect people from wrong emails. Fix the person's email in Employees and they are sent automatically.</div></div><button class="btn o" data-route="set/employees">Open Employees</button></div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Email</th><th>Type</th><th>Reason</th></tr></thead><tbody>${m.held.slice(0, 60).map(h => `<tr><td data-l="Person">${esc(h.name)}</td><td data-l="Email"><span class="mail">${esc(h.to)}</span></td><td data-l="Type">${esc({ DEL_ASSIGN: 'New task', DEL_REVISE: 'Date revised', DEL_REMIND: '2-day reminder', DEL_NUDGE: 'Follow-up', CL_TODAY: 'Checklist today', CL_NUDGE: 'Checklist reminder', CL_ASSIGN: 'New checklist' }[h.kind] || h.kind)}</td><td data-l="Reason" style="color:var(--red)">${esc(h.reason)}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+    <div class="card"><div class="card-h"><h2>Emails</h2><div class="btns"><button class="btn o" id="aFlush">${ic('send', 'sm')} Send waiting now</button><button class="btn o" id="aMorning">${ic('sun', 'sm')} Run morning reminders</button><button class="btn o" id="aRetry">${ic('refresh', 'sm')} Retry failed</button></div></div>
+    <div class="card-b" style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;border-bottom:1px solid var(--line2);padding-bottom:18px;margin-bottom:12px">
+      <div style="min-width:220px"><div class="sec-t">Email type</div><select class="inp" id="tKind"><option value="DEL_REMIND">Delegation — 2-day reminder</option><option value="DEL_ASSIGN">Delegation — new task</option><option value="DEL_NUDGE">Delegation — follow-up</option><option value="CL_TODAY">Checklist — due today</option></select></div>
+      <div style="flex:1;min-width:240px"><div class="sec-t">Preview a real email for</div><select class="inp" id="tPerson">${S.data.employees.filter(e => e.Active).sort((a, b) => a.Name.localeCompare(b.Name)).map(e => `<option value="${esc(e.EmpID)}">${esc(e.Name)}</option>`).join('')}</select></div>
+      <button class="btn c" id="aTest">${ic('mail', 'sm')} Send sample to test inbox</button>
+      <div class="muted" style="width:100%;font-size:12.5px">Builds the exact email this person would get for one of their real pending tasks and sends it only to <b>${esc(S.data.settings.TEST_EMAIL || S.data.settings.ADMIN_EMAIL)}</b>.</div></div>
+    ${m.recent.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>To</th><th>Type</th><th>Queued</th><th>Status</th></tr></thead><tbody>${m.recent.map(r => `<tr><td data-l="To">${esc(r.name)}<div class="sub">${esc(r.to)}</div></td><td data-l="Type">${esc(KIND[r.kind] || r.kind)}</td><td data-l="Queued" class="num">${fmtDT(r.created)}</td><td data-l="Status">${(() => { const st = mailState({ s: r.status, t: r.sent || r.created, test: /^TEST/.test(r.error || ''), why: r.error }); return rmHtml(st.k, st.l, st.d); })()}${r.sent && r.status === 'Sent' ? `<div class="sub">${fmtDT(r.sent)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : emptyState('mail', 'No emails yet')}</div>`;
+  $('#aTest').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_testEmail', $('#tPerson').value, $('#tKind').value); toast('Sample for ' + r.person + ' sent to ' + r.to + (r.emailStatus !== 'ok' ? ' — note: real emails to this person are on hold (' + r.emailStatus + ')' : '')); }));
+  $('#aMorning').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_runMorningNow'); await refresh(`${r.sent} email(s) sent`); }));
+  $('#aRetry').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_retryFailed'); await refresh(`${r.sent} email(s) sent`); }));
+  $('#aFlush').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_flushNow'); await refresh(`${r.sent} email(s) sent`); }));
+};
+
+VIEWS['set/settings'] = el => {
+  const s = S.data.settings;
+  el.innerHTML = `<div class="stack">
+    <div class="card"><div class="card-h"><h2>Settings</h2></div><form class="card-b form" id="setForm">
+      <div class="row2"><div class="field"><label>Company name</label><input class="inp" id="sOrg" value="${esc(s.ORG_NAME)}"></div>
+        <div class="field"><label>Reply-to email</label><input class="inp" id="sMail" value="${esc(s.ADMIN_EMAIL)}"><div class="help">Employees' replies and test emails go here.</div></div></div>
+      <div class="row2"><div class="field"><label>Morning reminder time (IST)</label><select class="inp" id="sHour">${Array.from({ length: 17 }, (_, i) => i + 5).map(h => `<option value="${h}">${h}:00</option>`).join('')}</select></div>
+        <div class="field"><label>Who can open proof files</label><input class="inp" id="sView" value="${esc(s.PROOF_VIEWERS)}" placeholder="email1, email2"><div class="help">Proofs are saved privately in <a href="${esc(s.PROOF_FOLDER_URL)}" target="_blank">this Drive folder</a>.</div></div></div>
+      <div class="note ${s.TEST_MODE === 'on' ? '' : 'info'}" style="margin:0;flex-direction:column;gap:10px">
+        <label class="switch"><input type="checkbox" id="sTest" ${s.TEST_MODE === 'on' ? 'checked' : ''}><span class="t"></span> <b>Test mode</b> — no employee receives any email; every email goes only to the test email below</label>
+        <div class="field" style="width:100%;max-width:420px"><label>Test email</label><input class="inp" id="sTestMail" value="${esc(s.TEST_EMAIL)}" style="background:#fff"></div>
+        <div style="font-size:12.5px">Turn test mode <b>off</b> only when you are ready to go live — from then on employees get their real emails.</div>
+      </div>
+      <label class="switch"><input type="checkbox" id="sCc" ${s.CC_ADMIN === 'yes' ? 'checked' : ''}><span class="t"></span> Send a copy of every employee email to the reply-to email (not in test mode)</label>
+      <div><button class="btn c" id="sSave">Save</button></div></form></div>
+    <div class="card"><div class="card-h"><div><h2>Live EM Score sheet</h2><div class="sub">A Google Sheet in Drive that this app keeps up to date (every 10 minutes after a change, every night, and at once after an EM edit)</div></div></div><form class="card-b form" id="liveForm">
+      <div class="field"><label>Sheet link or ID</label><input class="inp" id="sLive" value="${esc(s.EM_LIVE_SHEET_ID || '')}" placeholder="https://docs.google.com/spreadsheets/d/…"><div class="help">Share the sheet with the app's Google account as <b>Editor</b> first. Leave empty to stop updating it.</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">${s.EM_LIVE_SHEET_ID ? `<a class="btn o" href="https://docs.google.com/spreadsheets/d/${esc(s.EM_LIVE_SHEET_ID)}/edit" target="_blank" rel="noopener">${ic('file', 'sm')} Open live sheet</a>` : ''}<button class="btn c" id="sLiveSave">Save &amp; update now</button></div></form></div>
+    <div class="card"><div class="card-h"><h2>Links</h2></div><div class="card-b"><dl class="kv">
+      <dt>App link</dt><dd>${s.WEBAPP_URL ? `<a href="${esc(s.WEBAPP_URL)}" target="_blank">${esc(s.WEBAPP_URL)}</a>` : '—'}</dd>
+      <dt>Database</dt><dd><a href="${esc(s.SHEET_URL)}" target="_blank">Open sheet</a></dd>
+      <dt>Version</dt><dd>${esc(S.data.version)}</dd></dl></div></div></div>`;
+  $('#sHour').value = s.REMINDER_HOUR;
+  $('#liveForm').addEventListener('submit', e => { e.preventDefault(); quiet(busy($('#sLiveSave'), async () => {
+    await api('api_saveSettings', { EM_LIVE_SHEET_ID: $('#sLive').value.trim() });
+    let msg = 'Saved';
+    if ($('#sLive').value.trim()) { const w = await api('api_emWriteSheets'); msg = w && w.live && w.live.error ? 'Saved — but the live sheet could not be updated: ' + w.live.error : 'Saved · live sheet updated'; }
+    await refresh(msg);
+  })); });
+  $('#setForm').addEventListener('submit', e => { e.preventDefault(); quiet(busy($('#sSave'), async () => {
+    const goLive = s.TEST_MODE === 'on' && !$('#sTest').checked;
+    if (goLive && !(await confirmBox('Go live?', '<div>Test mode will be turned <b>off</b>. From now on every employee receives their real reminder emails from the Task Hub account.</div>', 'Yes, go live'))) return;
+    await api('api_saveSettings', { ORG_NAME: $('#sOrg').value, ADMIN_EMAIL: $('#sMail').value, REMINDER_HOUR: $('#sHour').value, PROOF_VIEWERS: $('#sView').value, CC_ADMIN: $('#sCc').checked ? 'yes' : 'no', TEST_MODE: $('#sTest').checked ? 'on' : 'off', TEST_EMAIL: $('#sTestMail').value });
+    await refresh('Saved');
+  })); });
+};
+
+
+/* =====================================================================
+ * DATA HEALTH — the messy-data problems found in the real sheets, each with a one-click fix
+ * ===================================================================== */
+function healthIssues() {
+  const today = TODAY(), d = S.data, emp = id => empById(id) || {};
+  const inactive = id => { const e = empById(id); return !e || !e.Active; };
+  const norm = t => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const pend = d.delegation.filter(t => t.status === 'Pending');
+  const dupKey = {}, dups = [];
+  pend.slice().sort((a, b) => a.planned.localeCompare(b.planned)).forEach(t => { const k = t.empId + '|' + norm(t.task); if (dupKey[k]) dups.push(t); else dupKey[k] = t; });
+  const clOld = d.checklist.filter(c => c.status === 'Pending' && dnum(today) - dnum(c.due) > 3);
+  return [
+    { id: 'dup', title: 'Same task given twice (pending)', help: 'Same doer + same task text, both pending. The later copy is listed — delete it so it is not counted twice in the EM Score.', sys: 'del', items: dups, fix: 'Delete these copies' },
+    { id: 'inactDel', title: 'Pending tasks of people who left / are inactive', help: 'Nobody gets reminders for these. Edit → give them to the right person, or delete.', sys: 'del', items: pend.filter(t => inactive(t.empId)) },
+    { id: 'inactSch', title: 'Recurring tasks of inactive people', help: 'Edit → choose the new doer, or delete.', sys: 'sch', items: d.schedules.filter(s => s.active && inactive(s.empId)) },
+    { id: 'clOld', title: 'Checklist items still pending more than 3 days after the due date', help: 'Usually done but not marked, or no longer needed. Mark Done in the Checklist, or delete wrong dates (they then leave the EM Score).', sys: 'cl', items: clOld, fix: 'Delete selected dates' },
+    { id: 'delOld', title: 'Delegation tasks overdue by more than 30 days', help: 'Check if they are still real: mark done, give a new date (Revise), or delete.', sys: 'del', items: pend.filter(t => dnum(today) - dnum(t.planned) > 30) },
+    { id: 'mail', title: 'Active people without a valid email', help: 'Their emails are held. Edit → add the email.', sys: 'emp', items: d.employees.filter(e => e.Active && e.emailHealth && (e.emailHealth.s === 'missing' || e.emailHealth.s === 'invalid')) },
+    { id: 'check', title: 'Recurring tasks marked "Please check"', help: 'Their old frequency code was unusual. Edit → confirm the day.', sys: 'sch', items: d.schedules.filter(s => !s.deleted && !s.ended && /CHECK/.test(s.notes)) },
+  ];
+}
+VIEWS['set/health'] = el => {
+  const all = healthIssues(), n = all.reduce((s, x) => s + x.items.length, 0);
+  const row = (x, it) => {
+    if (x.sys === 'del') return `<tr><td data-l="Name" class="nm">${esc(it.name)}${(empById(it.empId) || {}).Active === false ? ' <span class="tag red">inactive</span>' : ''}</td><td data-l="Task"><div class="task">${esc(it.task)}</div></td><td data-l="Date" class="num">${dmy(it.planned)}</td>
+      <td><div class="acts"><button class="icon-btn" data-act="delEdit" data-id="${it.id}" title="Edit">${ic('edit', 'sm')}</button><button class="icon-btn" data-act="delCancel" data-id="${it.id}" title="Delete">${ic('trash', 'sm')}</button></div></td></tr>`;
+    if (x.sys === 'cl') return `<tr><td><input type="checkbox" class="ck" data-hk="${it.id}" checked></td><td data-l="Name" class="nm">${esc(clName(it.empId, it.name))}</td><td data-l="Task"><div class="task">${esc(it.task)}</div></td><td data-l="Due" class="num">${dmy(it.due)}</td>
+      <td><div class="acts"><button class="icon-btn" data-act="clEdit" data-id="${it.id}" title="Edit">${ic('edit', 'sm')}</button><button class="icon-btn" data-act="clDelete" data-id="${it.id}" title="Delete">${ic('trash', 'sm')}</button></div></td></tr>`;
+    if (x.sys === 'sch') return `<tr><td data-l="Name" class="nm">${esc(clName(it.empId, it.name))}</td><td data-l="Task"><div class="task">${esc(it.task)}</div></td><td data-l="Repeats">${esc(it.desc)}</td>
+      <td><div class="acts"><button class="icon-btn" data-act="schEdit" data-id="${it.id}" title="Edit">${ic('edit', 'sm')}</button><button class="icon-btn" data-act="schDelete" data-id="${it.id}" title="Delete">${ic('trash', 'sm')}</button></div></td></tr>`;
+    return `<tr><td data-l="Name" class="nm">${esc(it.Name)}</td><td data-l="Email">${esc(it.Email || '—')}</td><td data-l="Department">${esc(it.Department || '')}</td><td><button class="icon-btn" data-act="empEdit" data-id="${esc(it.EmpID)}" title="Edit">${ic('edit', 'sm')}</button></td></tr>`;
+  };
+  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>Data health</h2><div class="sub">Problems found in the data that give wrong reminders or a wrong EM Score — fix them here. Every delete keeps a reason and can be restored.</div></div></div>
+    <div class="card-b">${n ? all.filter(x => x.items.length).map(x => `
+      <details class="hl" ${x.items.length <= 12 ? 'open' : ''}><summary><b>${esc(x.title)}</b> <span class="tag ${x.id === 'mail' || x.id === 'dup' ? 'red' : 'acc'}">${x.items.length}</span></summary>
+        <div class="muted" style="font-size:13px;margin:6px 0 10px">${esc(x.help)}</div>
+        ${x.fix ? `<div style="margin-bottom:10px"><button class="btn o red sm" data-hfix="${x.id}">${ic('trash', 'sm')} ${esc(x.fix)}</button></div>` : ''}
+        <div class="tbl-wrap" style="padding:0;max-height:420px;overflow:auto"><table class="tbl"><tbody>${x.items.slice(0, 300).map(it => row(x, it)).join('')}</tbody></table></div>
+        ${x.items.length > 300 ? `<div class="muted" style="font-size:12.5px;margin-top:6px">First 300 shown.</div>` : ''}
+      </details>`).join('') : emptyState('done', 'All clean 🎉', 'No data problems found.')}</div></div>`;
+  el.firstElementChild.addEventListener('click', async e => {
+    const b = e.target.closest('[data-hfix]'); if (!b) return;
+    if (b.dataset.hfix === 'clOld') { const ids = $$('[data-hk]', el).filter(x => x.checked).map(x => x.dataset.hk); return clDelete(ids); }
+    if (b.dataset.hfix === 'dup') {
+      const list = all.find(x => x.id === 'dup').items;
+      const reason = await reasonBox(`Delete ${list.length} duplicate task(s)?`, `<div>The <b>later copy</b> of each pair is deleted; the first one stays. They can be restored from Completed → Deleted.</div>`, 'Delete copies', true, true);
+      if (reason === null) return;
+      quiet(api('api_deleteDelegation', list.map(t => t.id), reason).then(r => refresh(`${r.deleted} duplicate(s) deleted`)).catch(er => toast(er.message, 'err')));
+    }
+  });
+};
+
+/* ---------------- start (open app — no login) ---------------- */
+boot();
+</script>

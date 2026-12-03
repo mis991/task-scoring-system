@@ -1,0 +1,23 @@
+[Unit]
+Description=ZV Task Hub (Delegation + PC Checklist + EM Score)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zvtasks
+WorkingDirectory=/opt/zv-task-hub/server
+ExecStart=/usr/bin/node /opt/zv-task-hub/server/server.js
+Restart=always
+RestartSec=5
+# finish the current save before stopping
+KillSignal=SIGTERM
+TimeoutStopSec=70
+Environment=NODE_ENV=production
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/zv-task-hub/server/data
+
+[Install]
+WantedBy=multi-user.target

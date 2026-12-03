@@ -1,0 +1,11 @@
+# never commit
+server/node_modules/
+server/data/
+server/.env
+server/test/.tmp-*/
+*.sqlite
+*.sqlite-*
+*.xlsx
+checklist.json
+*.log
+.claude/settings.local.json

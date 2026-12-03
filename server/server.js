@@ -1,0 +1,219 @@
+'use strict';
+/**
+ * ZV Task Hub — server (Node.js + SQLite). Same app, same screens, same rules as the Google Apps Script version:
+ * the code in ../src is loaded unchanged (gas.js) and the browser pages are the same files.
+ *
+ *   node server.js             start (reads .env next to this file)
+ *   node cli.js <command>      setup / reload / backup / status … (see cli.js)
+ */
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const cfg = require('./config');
+const { Store } = require('./store');
+const { createRuntime } = require('./gas');
+
+/* ---------------- logging ---------------- */
+fs.mkdirSync(cfg.LOG_DIR, { recursive: true });
+function log(level, msg) {
+  const line = new Date().toISOString() + ' ' + level.toUpperCase() + ' ' + String(msg).replace(/\s+$/, '') + '\n';
+  if (level === 'error') process.stderr.write(line); else process.stdout.write(line);
+  try { fs.appendFileSync(path.join(cfg.LOG_DIR, 'server-' + new Date().toISOString().slice(0, 7) + '.log'), line); } catch (e) { /* disk full etc. */ }
+}
+process.on('uncaughtException', e => log('error', 'uncaught: ' + (e && e.stack || e)));
+process.on('unhandledRejection', e => log('error', 'unhandled: ' + (e && e.stack || e)));
+
+/* ---------------- database + app code ---------------- */
+try { require('./pidlock').acquire(cfg.DATA_DIR, 'server'); } catch (e) { log('error', e.message); process.exit(1); }
+const store = new Store(cfg.DB_FILE);
+const check = store.integrity();
+if (check !== 'ok') { log('error', 'DATABASE INTEGRITY CHECK FAILED: ' + check + ' — restore the newest backup (README → Restore).'); process.exit(1); }
+const rt = createRuntime({ store, srcDir: cfg.SRC_DIR, filesDir: cfg.FILES_DIR, baseUrl: cfg.BASE_URL, log });
+const props = rt.ctx.PropertiesService.getScriptProperties();
+
+if (!rt.sheetNames().includes('Employees')) {
+  log('info', 'Empty database → running setup (loads all employees, checklist, history and delegation data once)…');
+  rt.call('setup', []);
+  log('info', 'Setup done: ' + rt.sheetNames().map(n => n + ' ' + Math.max(0, rt.ctx.SpreadsheetApp.getActive().getSheetByName(n).getLastRow() - 1)).join(' · '));
+}
+props.setProperty('WEBAPP_URL', cfg.BASE_URL + '/exec');
+rt.commit();
+
+/* ---------------- one call at a time (same as Apps Script's lock, but never "busy") ---------------- */
+let busy = false;
+const waiting = [];
+function run(fn, args) {
+  return new Promise((resolve, reject) => {
+    waiting.push({ fn, args, resolve, reject });
+    pump();
+  });
+}
+function pump() {
+  if (busy || !waiting.length) return;
+  busy = true;
+  const job = waiting.shift();
+  setImmediate(() => {
+    const t0 = Date.now();
+    try { job.resolve(rt.call(job.fn, job.args)); }
+    catch (e) { job.reject(e); }
+    finally {
+      const ms = Date.now() - t0;
+      if (ms > 5000) log('warn', job.fn + ' took ' + ms + ' ms');
+      busy = false; pump();
+    }
+  });
+}
+
+/* ---------------- pages ---------------- */
+const readSrc = f => fs.readFileSync(path.join(cfg.SRC_DIR, f), 'utf8');
+const CLIENT_SHIM = fs.readFileSync(path.join(__dirname, 'client-shim.js'), 'utf8');
+const jsStr = v => JSON.stringify(String(v)).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+function render(file, vars, title) {
+  let html = readSrc(file + '.html');
+  html = html.replace(/<\?!=\s*include_\('([A-Za-z]+)'\);?\s*\?>/g, (m, f) => readSrc(f + '.html'));
+  html = html.replace(/<\?=\s*([A-Za-z_]+)\s*\?>/g, (m, k) => jsStr(vars[k] == null ? '' : vars[k]));
+  const head = '<title>' + title.replace(/</g, '&lt;') + '</title>\n<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">\n<script>' + CLIENT_SHIM + '</script>\n';
+  return html.replace(/<head>/i, '<head>\n' + head).replace(/<base target="_top">/i, '');
+}
+
+/* ---------------- access ---------------- */
+// No password set = open app, exactly like the Google version ("anyone with the link").
+// APP_PASSWORD set = the main app asks for it (username: admin). Employee links (?u=&k=) never need it.
+function authorized(req) {
+  if (!cfg.APP_PASSWORD) return true;
+  const h = String(req.headers.authorization || '');
+  if (!h.startsWith('Basic ')) return false;
+  const [u, p] = Buffer.from(h.slice(6), 'base64').toString('utf8').split(/:(.*)/s);
+  const a = Buffer.from(String(p || '')), b = Buffer.from(cfg.APP_PASSWORD);
+  return u === 'admin' && a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function askLogin(res) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="ZV Task Hub", charset="UTF-8"', 'content-type': 'text/plain' }); res.end('Login required'); }
+
+const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'SAMEORIGIN' };
+const zlib = require('zlib');
+function send(res, code, type, body, extra) {
+  const h = Object.assign({ 'content-type': type, 'cache-control': 'no-store', vary: 'Accept-Encoding' }, SEC, extra || {});
+  const buf = Buffer.from(body);
+  if (buf.length > 2048 && /gzip/.test(String(res.req.headers['accept-encoding'] || ''))) {
+    const z = zlib.gzipSync(buf, { level: 6 });
+    h['content-encoding'] = 'gzip'; h['content-length'] = z.length;
+    res.writeHead(code, h); return res.end(z);
+  }
+  h['content-length'] = buf.length;
+  res.writeHead(code, h); res.end(buf);
+}
+
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let n = 0; const parts = [];
+    req.on('data', c => { n += c.length; if (n > limit) { reject(Object.assign(new Error('Request is too large.'), { code: 413 })); req.destroy(); } else parts.push(c); });
+    req.on('end', () => resolve(Buffer.concat(parts).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+const EMP_FNS = new Set(['api_emp_get', 'api_emp_done']);
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const p = url.pathname;
+  try {
+    if (req.method === 'GET' && p === '/health') {
+      return send(res, 200, 'application/json', JSON.stringify({ ok: true, queue: waiting.length, time: new Date().toISOString(), mailConfigured: !!(process.env.SMTP_USER && process.env.SMTP_PASS) }));
+    }
+    if (req.method === 'GET' && (p === '/' || p === '/exec')) {
+      const u = url.searchParams.get('u'), k = url.searchParams.get('k');
+      if (u && k) return send(res, 200, 'text/html; charset=utf-8', render('EmployeePage', { empId: u, key: k }, 'My Tasks · ZV Steels Pvt. Ltd.'));
+      if (!authorized(req)) return askLogin(res);
+      return send(res, 200, 'text/html; charset=utf-8', render('Index', {}, 'ZV Task Hub'));
+    }
+    if (req.method === 'POST' && p === '/rpc') {
+      if (req.headers['x-requested-with'] !== 'ZVTaskHub') return send(res, 403, 'text/plain', 'Forbidden');
+      const body = JSON.parse(await readBody(req, cfg.MAX_BODY));
+      const fn = String(body.fn || ''), args = Array.isArray(body.args) ? body.args : [];
+      if (!/^api_[A-Za-z0-9_]+$/.test(fn) || fn.endsWith('_') || !rt.has(fn)) return send(res, 404, 'application/json', JSON.stringify({ error: 'Unknown function ' + fn }));
+      if (!EMP_FNS.has(fn) && !authorized(req)) return send(res, 401, 'application/json', JSON.stringify({ error: 'Login required — reload the page.' }));
+      try {
+        const out = await run(fn, args);
+        return send(res, 200, 'application/json', JSON.stringify({ ok: true, result: out === undefined ? null : out }));
+      } catch (e) {
+        const msg = String((e && e.message) || e);
+        if (!/^(Planned date|Proof|This task|Please|Reason|Name|Email|Mobile|Task|The |A |No |Only|Completed date|Revised|Choose|Enter|Select|Pick|Date|Holiday|Live EM|That is)/.test(msg)) log('error', fn + ': ' + ((e && e.stack) || msg));
+        return send(res, 200, 'application/json', JSON.stringify({ ok: false, error: msg }));
+      }
+    }
+    const fm = /^\/files\/([A-Za-z0-9_-]{20,})(?:\/.*)?$/.exec(p);
+    if (req.method === 'GET' && fm) {
+      const f = store.getFile(fm[1]);
+      const fp = path.join(cfg.FILES_DIR, fm[1]);
+      if (!f || !fs.existsSync(fp)) return send(res, 404, 'text/plain', 'File not found');
+      res.writeHead(200, Object.assign({ 'content-type': f.mime, 'content-length': f.size, 'content-disposition': 'inline; filename="' + f.name.replace(/"/g, '') + '"', 'cache-control': 'private, max-age=86400' }, SEC));
+      return fs.createReadStream(fp).pipe(res);
+    }
+    if (req.method === 'GET' && p === '/admin/download-db') {
+      if (!authorized(req)) return askLogin(res);
+      const tmp = path.join(cfg.BACKUP_DIR, 'download-' + Date.now() + '.sqlite');
+      store.backup(tmp);
+      res.writeHead(200, Object.assign({ 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="zv-task-hub-' + new Date().toISOString().slice(0, 10) + '.sqlite"' }, SEC));
+      const s = fs.createReadStream(tmp); s.pipe(res); s.on('close', () => fs.unlink(tmp, () => {}));
+      return;
+    }
+    send(res, 404, 'text/plain', 'Not found');
+  } catch (e) {
+    log('error', req.method + ' ' + p + ': ' + ((e && e.stack) || e));
+    if (!res.headersSent) send(res, e.code === 413 ? 413 : 500, 'application/json', JSON.stringify({ ok: false, error: e.code === 413 ? e.message : 'Server error — please try again.' }));
+  }
+});
+server.requestTimeout = 180000;
+server.headersTimeout = 30000;
+
+/* ---------------- scheduled jobs (same times as the Apps Script triggers, IST) ---------------- */
+const istNow = () => { const x = new Date(Date.now() + 330 * 60000); return { day: x.toISOString().slice(0, 10), hour: x.getUTCHours(), min: x.getUTCMinutes() }; };
+const getP = k => props.getProperty(k) || '';
+function setP(k, v) { props.setProperty(k, v); rt.commit(); }
+async function job(name, fn) {
+  try { const t0 = Date.now(); await run(fn, []); log('info', name + ' done in ' + (Date.now() - t0) + ' ms'); }
+  catch (e) { log('error', name + ' failed: ' + ((e && e.stack) || e)); }
+}
+let lastQueue = 0, ticking = false;
+async function tick() {
+  if (ticking) return; ticking = true;
+  try {
+    const n = istNow();
+    // 1 AM nightly (checklist days ahead, queue tidy, EM tabs) — if the server was off at 1 AM, it runs as soon as it is back
+    if (n.hour >= 1 && getP('SRV_NIGHTLY_DAY') !== n.day) { setP('SRV_NIGHTLY_DAY', n.day); await job('nightlyJob', 'nightlyJob'); }
+    // backup every day after 2 AM
+    if (n.hour >= 2 && getP('SRV_BACKUP_DAY') !== n.day) { setP('SRV_BACKUP_DAY', n.day); backup('daily'); }
+    // morning reminders at REMINDER_HOUR (default 9) — idempotent, so a late start the same day still sends them once
+    const hour = Number(getP('REMINDER_HOUR') || 9);
+    if (n.hour >= hour && n.hour < 21 && getP('SRV_DAILY_DAY') !== n.day) { setP('SRV_DAILY_DAY', n.day); await job('dailyJob', 'dailyJob'); }
+    // every 10 minutes: queued emails + EM Score refresh
+    if (Date.now() - lastQueue >= 10 * 60000) { lastQueue = Date.now(); await job('queueJob', 'queueJob'); }
+  } finally { ticking = false; }
+}
+
+function backup(kind) {
+  try {
+    const f = path.join(cfg.BACKUP_DIR, 'zv-task-hub-' + new Date(Date.now() + 330 * 60000).toISOString().slice(0, 16).replace(/[T:]/g, '-') + '-' + kind + '.sqlite');
+    store.backup(f);
+    const keep = Date.now() - cfg.BACKUP_KEEP_DAYS * 86400000;
+    fs.readdirSync(cfg.BACKUP_DIR).filter(x => /^zv-task-hub-.*\.sqlite$/.test(x)).forEach(x => { const fp = path.join(cfg.BACKUP_DIR, x); if (fs.statSync(fp).mtimeMs < keep) fs.unlinkSync(fp); });
+    log('info', 'backup written: ' + f);
+  } catch (e) { log('error', 'backup failed: ' + e.message); }
+}
+
+server.listen(cfg.PORT, cfg.HOST, () => {
+  log('info', 'ZV Task Hub running on http://' + cfg.HOST + ':' + cfg.PORT + '  (public link ' + cfg.BASE_URL + ')  db ' + cfg.DB_FILE);
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) log('warn', 'SMTP_USER / SMTP_PASS not set — emails will show as failed until they are set in .env');
+  if (!cfg.APP_PASSWORD) log('warn', 'APP_PASSWORD not set — anyone with the link can open the app (same as the Google version).');
+  if (!cfg.NO_JOBS) { setTimeout(tick, 5000); setInterval(tick, 30000); }
+});
+
+function shutdown(sig) {
+  log('info', sig + ' → stopping after the current call…');
+  server.close();
+  const wait = setInterval(() => { if (!busy) { clearInterval(wait); try { rt.commit(); } catch (e) { log('error', e.message); } process.exit(0); } }, 100);
+  setTimeout(() => process.exit(0), 60000).unref();
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
