@@ -37,6 +37,7 @@ const SHEET = {
   QUEUE: 'EmailQueue',
   LOG: 'ActivityLog',
   ADJ: 'EmAdjust',
+  FMS: 'FmsSteps',               // steps of the FMS Google Sheets (D2C, Hiring, Firing), read by Fms.gs — never typed into
 };
 
 /** Column order of every table. NEVER reorder existing columns after go-live — only append. */
@@ -61,6 +62,8 @@ const COLS = {
   ActivityLog: ['At', 'Actor', 'Action', 'RefID', 'Details'],
   // EM Score manual corrections: extra (+/−) task counts of one person, one system, on one date — every view that contains the date uses it
   EmAdjust: ['AdjID', 'EmpID', 'Name', 'Sys', 'Date', 'dAssigned', 'dCompleted', 'dOnTime', 'Reason', 'CreatedAt', 'CreatedBy', 'Status'],
+  // one line per step of each FMS row: Planned = date used for the score (after the D2C Sunday/holiday move), SheetPlanned = as in the sheet
+  FmsSteps: ['Key', 'Sys', 'EmpID', 'Doer', 'Ref', 'StepNo', 'Step', 'SheetPlanned', 'Planned', 'Actual', 'Note'],
 };
 
 /** Display formats for date columns. */
@@ -73,6 +76,7 @@ const DATE_FMT = {
   EmailQueue: { CreatedAt: 'dd/MM/yyyy HH:mm:ss', SentAt: 'dd/MM/yyyy HH:mm:ss' },
   ActivityLog: { At: 'dd/MM/yyyy HH:mm:ss' },
   EmAdjust: { CreatedAt: 'dd/MM/yyyy HH:mm:ss' },
+  FmsSteps: { SheetPlanned: 'dd/MM/yyyy HH:mm:ss', Planned: 'dd/MM/yyyy HH:mm:ss', Actual: 'dd/MM/yyyy HH:mm:ss' },
 };
 
 /** Columns forced to plain text (so phone numbers / IDs / task text never get auto-converted). */
@@ -85,6 +89,7 @@ const TEXT_COLS = {
   EmailQueue: ['QueueID', 'EmpID', 'To', 'Name', 'Kind', 'RefID', 'Payload', 'Status', 'Error'],
   ActivityLog: ['Actor', 'Action', 'RefID', 'Details'],
   EmAdjust: ['AdjID', 'EmpID', 'Name', 'Sys', 'Date', 'Reason', 'CreatedBy', 'Status'],
+  FmsSteps: ['Key', 'Sys', 'EmpID', 'Doer', 'Ref', 'Step', 'Note'],
 };
 
 /* =========================================================================

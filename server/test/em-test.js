@@ -1,0 +1,349 @@
+'use strict';
+/**
+ * EM Score engine (src/Scoring.gs) — every rule of EM-SCORE-PLAN.md section 2, with hand-calculated cases.
+ * Runs the real code on a throw-away database; the task rows are made up.   node test/em-test.js
+ * "Today" = Thursday 3 Dec 2026 → Last Week = Mon 23 – Sat 28 Nov · This Week = Mon 30 Nov – Thu 3 Dec ·
+ * This Month = 1 – 3 Dec · Last Month = 1 – 30 Nov.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const assert = require('assert');
+const { Store } = require('../store');
+const { createRuntime } = require('../gas');
+const google = require('../google');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zv-em-'));
+const store = new Store(path.join(dir, 'db.sqlite'));
+const rt = createRuntime({ store, srcDir: path.join(__dirname, '..', '..', 'src'), filesDir: path.join(dir, 'files'), baseUrl: 'http://x', log: () => {}, now: () => Date.parse('2026-12-03T12:00:00+05:30') });
+const C = rt.ctx, TODAY = '2026-12-03';
+const D = s => new (rt.evalJs('Date'))(Date.parse(s.replace(' ', 'T') + ':00+05:30'));   // IST wall clock → Date of the script's context
+const plain = x => JSON.parse(JSON.stringify(x));
+
+let n = 0;
+const t = (name, fn) => { fn(); n++; console.log('ok', n, name); };
+
+/* ---------- row builders (only the fields the score reads) ---------- */
+let id = 0;
+const cl = (empId, due, done) => ({ 'Task ID': 'C' + (++id), EmpID: empId, Task: 'checklist ' + id, Status: done ? 'Completed' : 'Pending', DueDay: due, Planned: D(due + ' 23:30'), Actual: done ? D(done) : '' });
+const del = (empId, planned, done) => ({ TaskID: 'T' + (++id), EmpID: empId, Task: 'delegation ' + id, Status: done ? 'Completed' : 'Pending', CreatedBy: 'App', PlannedDate: D(planned + ' 00:00'), CompletedAt: done ? D(done) : '' });
+const fms = (sys, empId, planned, done) => ({ Sys: sys, EmpID: empId, Ref: 'R-' + (++id), Step: sys + ' step', Planned: planned ? D(planned) : '', Actual: done ? D(done) : '' });
+const run = (key, data, extra) => {
+  const d = Object.assign({ cl: [], del: [], fms: [], adj: [], emps: [] }, data);
+  const r = C.emCompute_(key, Object.assign({ today: TODAY, data: d, delFrom: '', items: true }, extra || {}));
+  return { period: plain(r.period), row: e => plain(r.rows.find(x => x.empId === e)) };
+};
+const cnt = s => [s.assigned, s.completed, s.onTime];
+
+/* ---------- math ---------- */
+t('WC / WOT / system score, rounding, N/A rules', () => {
+  // a 4, c 3, t 2: WC = 3/4·100−100 = −25 · WOT = 2/3·100−100 = −33.33 · score = (−25 − 33.33)/2 = −29.165 → −29.17
+  assert.deepStrictEqual(plain(C.emStats_({ a: 4, c: 3, t: 2 })), { assigned: 4, completed: 3, onTime: 2, wc: -25, wot: -33.33, score: -29.17 });
+  // nothing done: WC −100, WOT N/A (counts 0) → −50
+  assert.deepStrictEqual(plain(C.emStats_({ a: 5, c: 0, t: 0 })), { assigned: 5, completed: 0, onTime: 0, wc: -100, wot: 'N/A', score: -50 });
+  // nothing assigned → all N/A
+  assert.deepStrictEqual(plain(C.emStats_({ a: 0, c: 0, t: 0 })), { assigned: 0, completed: 0, onTime: 0, wc: 'N/A', wot: 'N/A', score: 'N/A' });
+  // corrections can never push outside 0 ≤ t ≤ c ≤ a
+  assert.deepStrictEqual(cnt(C.emStats_({ a: 2, c: 5, t: 9 })), [2, 2, 2]);
+});
+
+t('periods: Last Week Mon–Sat, This Week, This Month, Last Month (also over a year end)', () => {
+  const p = k => plain(C.emPeriod_(k, TODAY));
+  assert.deepStrictEqual([p('last').from, p('last').to, p('last').cut], ['2026-11-23', '2026-11-28', '2026-11-29']);
+  assert.deepStrictEqual([p('week').from, p('week').to, p('week').cut], ['2026-11-30', '2026-12-03', '2026-12-04']);
+  assert.deepStrictEqual([p('month').from, p('month').to, p('month').cut], ['2026-12-01', '2026-12-03', '2026-12-04']);
+  assert.deepStrictEqual([p('lastMonth').from, p('lastMonth').to, p('lastMonth').cut, p('lastMonth').title], ['2026-11-01', '2026-11-30', '2026-12-01', 'Last Month']);
+  const j = plain(C.emPeriod_('lastMonth', '2027-01-05'));
+  assert.deepStrictEqual([j.from, j.to, j.cut], ['2026-12-01', '2026-12-31', '2027-01-01']);
+  const m = plain(C.emPeriod_('last', '2026-11-30'));   // on a Monday, last week = the week before
+  assert.deepStrictEqual([m.from, m.to], ['2026-11-23', '2026-11-28']);
+});
+
+/* ---------- counting ---------- */
+t('Mon–Sat: a task planned on a Sunday is not counted (every system, every period)', () => {
+  const r = run('lastMonth', {
+    del: [del('ID-1', '2026-11-29', '2026-11-29 10:00'), del('ID-1', '2026-11-28', '2026-11-28 10:00')],   // Sun · Sat
+    fms: [fms('hiring', 'ID-9', '2026-11-22 11:00', '2026-11-22 10:00'), fms('hiring', 'ID-9', '2026-11-21 11:00', '2026-11-21 10:00')],
+  });
+  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [1, 1, 1]);
+  assert.deepStrictEqual(cnt(r.row('ID-9').sys.hiring), [1, 1, 1]);
+});
+
+t('Last Week: done after Saturday = not completed; inside the week but late = completed, not on time', () => {
+  const r = run('last', {
+    cl: [cl('ID-2', '2026-11-27', '2026-11-27 18:00'),    // on time
+      cl('ID-2', '2026-11-27', '2026-11-28 09:00'),       // done next day → late
+      cl('ID-2', '2026-11-28', '2026-11-29 09:00'),       // done on Sunday → not completed in Last Week
+      cl('ID-2', '2026-11-26', ''),                       // not done
+      cl('ID-2', '2026-11-20', '2026-11-20 10:00')],      // other week
+  });
+  const x = r.row('ID-2');
+  assert.deepStrictEqual(cnt(x.sys.cl), [4, 2, 1]);
+  // WC = 2/4 → −50 · WOT = 1/2 → −50 · checklist score −50 = FMS = final (no delegation)
+  assert.deepStrictEqual([x.sys.cl.wc, x.sys.cl.wot, x.fms, x.delAvg, x.final], [-50, -50, -50, 'N/A', -50]);
+  assert.deepStrictEqual([x.assigned, x.completed, x.icon], [4, 1, '!']);
+  assert.deepStrictEqual(x.items.map(i => i.status), ['Not done', 'On time', 'Late (1d)', 'Not done']);
+});
+
+t('on time = at or before the planned date AND time (checklist 23:30, FMS step as planned)', () => {
+  const r = run('last', {
+    cl: [cl('ID-2', '2026-11-24', '2026-11-24 23:30'), cl('ID-2', '2026-11-24', '2026-11-24 23:31')],
+    fms: [fms('d2c', 'ID-25', '2026-11-24 19:00', '2026-11-24 18:59'), fms('d2c', 'ID-25', '2026-11-24 19:00', '2026-11-24 19:30')],
+  });
+  assert.deepStrictEqual(cnt(r.row('ID-2').sys.cl), [2, 2, 1]);
+  const v = r.row('ID-25');
+  assert.deepStrictEqual(cnt(v.sys.d2c), [2, 2, 1]);
+  assert.strictEqual(v.items[1].status, 'Late (after 19:00)');
+  assert.strictEqual(v.items[0].ref.slice(0, 2), 'R-');
+  // D2C person: Work Completion / On Time columns follow D2C (wc '' → page shows other.d2c), FMS = D2C score
+  assert.deepStrictEqual([v.wc, v.other.d2c.wc, v.other.d2c.wot, v.fms, v.final], ['', 0, -50, -25, -25]);
+});
+
+t('live periods: due today counts once done; due earlier and not done counts as not done; future not counted', () => {
+  const r = run('week', {
+    del: [del('ID-1', '2026-12-03', ''), del('ID-1', '2026-12-03', '2026-12-03 09:00'), del('ID-1', '2026-12-02', ''), del('ID-1', '2026-12-04', '2026-12-02 10:00')],
+  });
+  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [2, 1, 1]);
+});
+
+t('FMS = AVERAGE of the person’s systems; Final = FMS × 80% + Delegation × 20%', () => {
+  const r = run('last', {
+    cl: [cl('ID-9', '2026-11-23', '2026-11-23 10:00'), cl('ID-9', '2026-11-24', '2026-11-24 10:00')],                      // checklist 0
+    fms: [fms('hiring', 'ID-9', '2026-11-25 19:00', '2026-11-25 12:00'), fms('hiring', 'ID-9', '2026-11-26 19:00', '')],    // hiring WC −50, WOT 0 → −25
+    del: [del('ID-9', '2026-11-25', '2026-11-26 10:00')],                                                                  // delegation WC 0, WOT −100 → −50
+  });
+  const x = r.row('ID-9');
+  // FMS = (0 + −25) / 2 = −12.5 (the old sum ÷ 2 would give −25) · Final = −12.5 × 0.8 + −50 × 0.2 = −20
+  assert.deepStrictEqual([x.fms, x.delAvg, x.final], [-12.5, -50, -20]);
+  assert.deepStrictEqual(x.fmsSys, ['cl', 'hiring']);                          // Firing had no step → left out of the average
+  assert.deepStrictEqual([x.assigned, x.completed, x.icon], [4, 3, '!']);       // FMS systems only, completed = on time
+  assert.deepStrictEqual(x.sys.firing.score, 'N/A');
+});
+
+t('rounding happens once: average of unrounded system scores', () => {
+  // checklist a3 c3 t2: WC 0, WOT −33.33 → −16.665 · firing a3 c2 t2: WC −33.33, WOT 0 → −16.665 · average −16.665 → −16.67
+  const r = run('last', {
+    cl: [cl('ID-9', '2026-11-23', '2026-11-23 10:00'), cl('ID-9', '2026-11-23', '2026-11-23 11:00'), cl('ID-9', '2026-11-23', '2026-11-24 10:00')],
+    fms: [fms('firing', 'ID-9', '2026-11-24 19:00', '2026-11-24 10:00'), fms('firing', 'ID-9', '2026-11-24 19:00', '2026-11-24 11:00'), fms('firing', 'ID-9', '2026-11-24 19:00', '')],
+  });
+  assert.strictEqual(r.row('ID-9').fms, -16.67);
+  assert.strictEqual(r.row('ID-9').final, -16.67);
+});
+
+t('only one part → that part; Delegation / AI Automation locations → Delegation only; nothing → N/A', () => {
+  const r = run('last', {
+    del: [del('ID-1', '2026-11-24', '2026-11-24 10:00'), del('ID-43', '2026-11-24', '')],
+    cl: [cl('ID-43', '2026-11-24', '2026-11-24 10:00')],   // checklist of a "Delegation" person: ignored
+  });
+  const a = r.row('ID-1');                                 // Office, no checklist task: Delegation only → 0
+  assert.deepStrictEqual([a.fms, a.delAvg, a.final, a.assigned, a.icon], ['N/A', 0, 0, 0, 'No Tasks']);
+  const b = r.row('ID-43');                                // Delegation location: WC −100 → −50
+  assert.deepStrictEqual([b.fms, b.delAvg, b.final, b.assigned, b.wc], ['N/A', -50, -50, '', '']);
+  const c = r.row('ID-5');
+  assert.deepStrictEqual([c.fms, c.delAvg, c.final], ['N/A', 'N/A', 'N/A']);
+});
+
+t('FMS steps whose planned date could not be read are not scored', () => {
+  const r = run('last', { fms: [fms('d2c', 'ID-26', '', '2026-11-24 10:00'), fms('d2c', 'ID-26', '2026-11-24 19:00', '2026-11-24 10:00')] });
+  assert.deepStrictEqual(cnt(r.row('ID-26').sys.d2c), [1, 1, 1]);
+});
+
+t('Delegation rows: cancelled / week-shifted / initial-data copies are not counted', () => {
+  const x = del('ID-1', '2026-11-24', '');
+  const r = run('last', { del: [Object.assign({}, x, { Status: 'Cancelled' }), Object.assign({}, x, { Status: 'Week Shifted' }), Object.assign({}, x, { CreatedBy: 'Initial data' }), x] });
+  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [1, 0, 0]);
+});
+
+t('manual corrections: per system, only in periods that contain the date', () => {
+  const adj = [{ empId: 'ID-25', sys: 'd2c', date: '2026-11-24', dA: 1, dC: 1, dT: 0 }, { empId: 'ID-25', sys: 'del', date: '2026-12-01', dA: 1, dC: 0, dT: 0 }];
+  const data = { adj, fms: [fms('d2c', 'ID-25', '2026-11-24 19:00', '2026-11-24 10:00')] };
+  const last = run('last', data).row('ID-25');
+  assert.deepStrictEqual(cnt(last.sys.d2c), [2, 2, 1]);
+  assert.deepStrictEqual(cnt(last.sys.del), [0, 0, 0]);
+  const wk = run('week', data).row('ID-25');
+  assert.deepStrictEqual(cnt(wk.sys.d2c), [0, 0, 0]);
+  assert.deepStrictEqual(cnt(wk.sys.del), [1, 0, 0]);
+  assert.strictEqual(wk.adj.length, 1);
+});
+
+t('Factory / ALCO checklists come from the app’s own Checklist rows', () => {
+  const r = run('last', { cl: [cl('ID-28', '2026-11-24', '2026-11-24 22:00'), cl('ID-35', '2026-11-24', '')] });
+  assert.deepStrictEqual([r.row('ID-28').location, r.row('ID-28').final], ['Factory', 0]);
+  assert.deepStrictEqual([r.row('ID-35').location, r.row('ID-35').final], ['Alco - Factory', -50]);
+});
+
+t('systems that apply to each person (blank columns for the others)', () => {
+  const r = run('last', { del: [del('ID-2', '2026-11-24', '')] });
+  assert.deepStrictEqual(r.row('ID-9').systems, ['cl', 'hiring', 'firing', 'del']);   // Tasneem: Office checklist + Hiring + Firing doer
+  assert.deepStrictEqual(r.row('ID-25').systems, ['d2c', 'del']);                     // D2C staff: no checklist
+  assert.deepStrictEqual(r.row('ID-2').systems, ['cl', 'del']);
+  assert.deepStrictEqual(r.row('ID-43').systems, ['del']);                            // Delegation location
+});
+
+t('sheet row: 19 columns, scores, status, WC / WOT per system', () => {
+  const data = { fms: [fms('d2c', 'ID-25', '2026-11-24 19:00', '2026-11-24 10:00'), fms('d2c', 'ID-25', '2026-11-25 19:00', '')], del: [del('ID-25', '2026-11-24', '2026-11-24 09:00')] };
+  const x = C.emCompute_('last', { today: TODAY, data: Object.assign({ cl: [], adj: [], emps: [] }, data), delFrom: '' }).rows.find(y => y.empId === 'ID-25');
+  const v = plain(C.emRowValues_(x)), head = plain(rt.evalJs('EM_HEAD'));
+  assert.strictEqual(head.length, 19);
+  assert.strictEqual(v.length, 19);
+  // D2C WC −50, WOT 0 → FMS −25 · Delegation 0 · Final −25 × 0.8 + 0 = −20 · 2 assigned, 1 on time → "!"
+  assert.deepStrictEqual(v.slice(3), [-20, -25, 0, 2, 1, '!', '', '', -50, 0, '', '', '', '', 0, 0]);
+});
+
+t('sheet tabs: one per period (Last Month included) + detail, written into the database; live sheet off', () => {
+  rt.evalJs("PropertiesService.getScriptProperties().setProperty('EM_LIVE_SHEET_ID', '')");
+  const res = rt.call('writeEmSheets_', []);
+  assert.ok(res.updatedAt);
+  const names = rt.sheetNames();
+  ['EM Score (Last Week)', 'EM Score (This Week)', 'EM Score (This Month)', 'EM Score (Last Month)', 'EM Score Detail', 'EM Corrections'].forEach(n => assert.ok(names.includes(n), n));
+  const sh = rt.ctx.SpreadsheetApp.getActive().getSheetByName('EM Score (Last Month)');
+  assert.deepStrictEqual(plain(sh.getRange(4, 1, 1, 19).getValues()[0]), plain(rt.evalJs('EM_HEAD')));
+  assert.match(String(sh.getRange(1, 1).getValues()[0][0]), /Last Month \(01 Nov 2026 – 30 Nov 2026\)/);
+  const det = rt.ctx.SpreadsheetApp.getActive().getSheetByName('EM Score Detail');
+  assert.strictEqual(det.getRange(1, 1, 1, 40).getValues()[0][6], 'PC Checklist Assigned');
+});
+
+t('correction of a D2C count through the API (Last Month), refused for a Delegation-only person', () => {
+  const r = plain(rt.call('api_emAdjust', ['', { key: 'lastMonth', empId: 'ID-25', sys: 'd2c', assigned: 3, completed: 2, onTime: 1, date: '2026-11-10', reason: 'test correction' }]));
+  const x = r.rows.find(y => y.empId === 'ID-25');
+  assert.strictEqual(r.period.key, 'lastMonth');
+  assert.deepStrictEqual(cnt(x.sys.d2c), [3, 2, 1]);
+  assert.strictEqual(x.adj[0].sys, 'd2c');
+  assert.throws(() => rt.call('api_emAdjust', ['', { key: 'last', empId: 'ID-43', sys: 'cl', assigned: 1, completed: 1, onTime: 1, reason: 'test' }]), /only Delegation/);
+});
+
+/* ---------- Stage 4: Old vs New (the original EM Scoring Dashboard is faked; every reason has a case) ---------- */
+const pr = (x, k) => x.systems.includes(k) ? [x.sys[k].wc, x.sys[k].wot] : ['N/A', 'N/A'];
+/** the old dashboard's row for a person, made from the app's own row (= "same"), then changed by each test */
+const oldOf = x => ({ name: x.name, location: x.location, fms: x.fms, del: x.delAvg, final: x.final, assigned: x.assigned, completed: x.completed, icon: x.icon,
+  cl: pr(x, 'cl'), d2c: pr(x, 'd2c'), hiring: pr(x, 'hiring'), firing: pr(x, 'firing') });
+const cmp = (data, change, extra) => {
+  extra = extra || {};
+  const d = Object.assign({ cl: [], del: [], fms: [], adj: [], emps: [] }, data);
+  const rows = {};
+  plain(C.emCompute_('last', { today: TODAY, data: d }).rows).forEach(x => { rows[x.empId] = oldOf(x); });
+  if (change) change(rows);
+  const r = plain(C.emCompare_({ from: '2026-11-23', rows, stale: extra.stale || [], at: '03/12/2026 10:00' }, { today: TODAY, data: d, hol: extra.hol || {} }));
+  return { r, row: e => r.rows.find(x => x.empId === e) };
+};
+/** an FMS step with the sheet's own planned date and step number (what the reasons look at) */
+const step = (sys, empId, no, sheetPlanned, planned, done) => Object.assign(fms(sys, empId, planned, done), { StepNo: no, SheetPlanned: D(sheetPlanned) });
+const why = x => [x.status, x.reasons, x.unexplained];
+
+t('Old vs New: identical numbers → same for everyone', () => {
+  const c = cmp({ cl: [cl('ID-2', '2026-11-24', '2026-11-24 10:00')], del: [del('ID-1', '2026-11-24', '')] });
+  assert.deepStrictEqual(c.r.summary.unexplained + c.r.summary.explained, 0);
+  assert.deepStrictEqual(why(c.row('ID-2')), ['same', [], []]);
+  assert.ok(c.row('ID-2').fields.every(f => f.same));
+  assert.deepStrictEqual([c.r.period.from, c.r.period.to], ['2026-11-23', '2026-11-28']);
+});
+
+t('Old vs New: in two FMS systems → average (old: sum ÷ 2)', () => {
+  const c = cmp({
+    cl: [cl('ID-9', '2026-11-23', '2026-11-23 10:00'), cl('ID-9', '2026-11-24', '2026-11-24 10:00')],
+    fms: [fms('hiring', 'ID-9', '2026-11-25 19:00', '2026-11-25 12:00'), fms('hiring', 'ID-9', '2026-11-26 19:00', '')],
+  }, o => { o['ID-9'].fms = -25; o['ID-9'].final = -25; });
+  assert.deepStrictEqual(why(c.row('ID-9')), ['explained', ['avg'], []]);
+  assert.deepStrictEqual([c.row('ID-9').oldFinal, c.row('ID-9').newFinal], [-25, -12.5]);
+});
+
+t('Old vs New: Hiring step planned on a Sunday', () => {
+  const c = cmp({ fms: [step('hiring', 'ID-9', 1, '2026-11-25 19:00', '2026-11-25 19:00', '2026-11-25 10:00'), step('hiring', 'ID-9', 2, '2026-11-29 19:00', '2026-11-29 19:00', '')] },
+    o => Object.assign(o['ID-9'], { hiring: [-50, 0], fms: -25, final: -25, assigned: 2, completed: 1 }));
+  assert.deepStrictEqual(why(c.row('ID-9')), ['explained', ['sunday'], []]);
+});
+
+t('Old vs New: first D2C step on a Monday (score and count-only differences)', () => {
+  const steps = done1 => [step('d2c', 'ID-26', 1, '2026-11-22 19:00', '2026-11-23 19:00', done1), step('d2c', 'ID-26', 2, '2026-11-24 19:00', '2026-11-24 19:00', '2026-11-24 10:00')];
+  const a = cmp({ fms: steps('') }, o => Object.assign(o['ID-26'], { d2c: [0, 0], fms: 0, final: 0, assigned: 1, completed: 1 }));
+  assert.deepStrictEqual(why(a.row('ID-26')), ['explained', ['d2cFirst'], []]);
+  const b = cmp({ fms: steps('2026-11-23 10:00') }, o => Object.assign(o['ID-26'], { assigned: 1, completed: 1 }));   // same scores, one step fewer in the old
+  assert.deepStrictEqual(why(b.row('ID-26')), ['explained', ['d2cFirst'], []]);
+});
+
+t('Old vs New: D2C step moved off an app holiday the old list did not have', () => {
+  const c = cmp({ fms: [step('d2c', 'ID-27', 2, '2026-11-25 19:00', '2026-11-26 19:00', '2026-11-26 10:00')] },
+    o => Object.assign(o['ID-27'], { d2c: [0, -100], fms: -50, final: -50 }), { hol: { '2026-11-25': 'Test holiday' } });
+  assert.deepStrictEqual(why(c.row('ID-27')), ['explained', ['holiday'], []]);
+});
+
+t('Old vs New: Delegation now part of the score', () => {
+  const c = cmp({ cl: [cl('ID-2', '2026-11-24', '2026-11-24 10:00')], del: [del('ID-2', '2026-11-24', '')] },
+    o => Object.assign(o['ID-2'], { del: 'N/A', final: 0 }));
+  assert.deepStrictEqual(why(c.row('ID-2')), ['explained', ['delegation'], []]);
+  assert.strictEqual(c.row('ID-2').newFinal, -10);
+});
+
+t('Old vs New: Factory checklist from the app · the old tab not updated this week', () => {
+  const data = { cl: [cl('ID-28', '2026-11-24', '2026-11-24 10:00'), cl('ID-28', '2026-11-25', '')] };
+  const ch = o => Object.assign(o['ID-28'], { cl: [0, 0], fms: 0, final: 0 });
+  assert.deepStrictEqual(why(cmp(data, ch).row('ID-28')), ['explained', ['checklist'], []]);
+  const s = cmp(data, ch, { stale: [{ key: 'factory', name: 'Factory Checklist', week: '2026-11-16' }] });
+  assert.deepStrictEqual(why(s.row('ID-28')), ['explained', ['stale'], []]);
+  assert.strictEqual(s.r.stale[0].name, 'Factory Checklist');
+});
+
+t('Old vs New: "Tasks Completed" = done on time (old D2C counted every step done)', () => {
+  const c = cmp({ fms: [fms('d2c', 'ID-26', '2026-11-24 19:00', '2026-11-25 10:00')] }, o => { o['ID-26'].completed = 1; });
+  assert.deepStrictEqual(why(c.row('ID-26')), ['explained', ['doneOnTime'], []]);
+});
+
+t('Old vs New: an Office checklist difference has no expected reason → unexplained', () => {
+  const c = cmp({ cl: [cl('ID-2', '2026-11-24', '2026-11-24 10:00')] }, o => Object.assign(o['ID-2'], { cl: [-50, 0], fms: -25, final: -25 }));
+  assert.deepStrictEqual(why(c.row('ID-2')), ['unexplained', [], ['PC Checklist']]);
+  assert.strictEqual(c.r.summary.unexplained, 1);
+  const f = c.row('ID-2').fields.find(x => x.label === 'PC Checklist WC');
+  assert.deepStrictEqual([f.old, f.new, f.same], [-50, 0, false]);
+});
+
+t('Old vs New: a person in only one of the two', () => {
+  const c = cmp({ cl: [cl('ID-2', '2026-11-24', '2026-11-24 10:00')] }, o => {
+    delete o['ID-2']; delete o['ID-5'];
+    o['ID-99'] = { name: 'Left the company', location: 'Office', fms: -10, del: 'N/A', final: -10, assigned: 2, completed: 1, cl: [-50, 0], d2c: ['N/A', 'N/A'], hiring: ['N/A', 'N/A'], firing: ['N/A', 'N/A'] };
+  });
+  assert.deepStrictEqual(why(c.row('ID-2')), ['explained', ['newOnly'], []]);
+  assert.deepStrictEqual(why(c.row('ID-99')), ['explained', ['oldOnly'], []]);
+  assert.deepStrictEqual(why(c.row('ID-5')), ['same', [], []]);   // no score on either side
+});
+
+t('Old vs New: reading the original (week cells, values), keeping the copy, failed re-read', () => {
+  assert.strictEqual(C.emWeekOf_('26/11/2026'), '2026-11-23');
+  assert.strictEqual(C.emWeekOf_('2026-11-23'), '2026-11-23');
+  assert.strictEqual(C.emWeekOf_(D('2026-11-28 10:00')), '2026-11-23');
+  assert.deepStrictEqual([C.emOldVal_('-9.38'), C.emOldVal_(-35.7166), C.emOldVal_('N/A'), C.emOldVal_('-'), C.emOldVal_('')], [-9.38, -35.72, 'N/A', 'N/A', '']);
+  const prop = k => rt.evalJs('PropertiesService.getScriptProperties().getProperty(' + JSON.stringify(k) + ')');
+  const real = google.openById;
+  let fail = '';
+  const week = { 'D2C': '2026-11-23', 'HIRING & INDUCTION ': '2026-11-23', ' Firing FMS': '2026-11-23', 'Factory Checklist': '19/11/2026', 'ALCO-OFFICE': '26/11/2026', 'ALCO-FACTORY': '26/11/2026' };
+  const dash = [['ID-2', 'Hiten', 'Office', 'Hiten', 'Hiten', '0.00', 'N/A', '0.00', '1.00', '1.00', '✓', '0.00', '0.00', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A'],
+    [], ['Total', '', ''], ['ID-99', 'Gone', 'Office', '', '', '-10', 'N/A', '-10', '2', '1', '!', '-50', '0', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A', 'N/A']];
+  google.openById = () => {
+    if (fail) throw new Error(fail);
+    return { getSheetByName: n => n === 'Dashboard (weekly)'
+      ? { getLastRow: () => 5 + dash.length, getRange: (r, c, nr, nc) => ({ getValues: () => dash.map(x => Array.from({ length: nc }, (_, j) => x[j] == null ? '' : x[j])) }) }
+      : n in week ? { getRange: () => ({ getValue: () => week[n] }) } : null };
+  };
+  try {
+    const r = plain(rt.call('api_emCompare', ['', false]));
+    assert.strictEqual(r.error, '');
+    assert.deepStrictEqual(r.stale, [{ key: 'factory', name: 'Factory Checklist', week: '2026-11-16' }]);
+    assert.ok(r.rows.find(x => x.empId === 'ID-99').reasons.includes('oldOnly'));
+    assert.strictEqual(r.rows.find(x => x.empId === 'ID-2').fields.find(f => f.label === 'Final Score').old, 0);
+    assert.strictEqual(JSON.parse(prop('EM_OLD')).from, '2026-11-23');
+    fail = 'The caller does not have permission';
+    const again = plain(rt.call('api_emCompare', ['', false]));          // the copy is used: no read
+    assert.strictEqual(again.error, '');
+    const re = plain(rt.call('api_emCompare', ['', true]));              // re-read fails: copy shown with the reason
+    assert.match(re.error, /No permission/);
+    assert.ok(re.rows.length > 0);
+    rt.evalJs("PropertiesService.getScriptProperties().deleteProperty('EM_OLD')");
+    const none = plain(rt.call('api_emCompare', ['', false]));
+    assert.ok(!none.rows && /No permission/.test(none.error));
+    rt.evalJs("PropertiesService.getScriptProperties().setProperty('EM_SOURCE_ID', '')");
+    assert.deepStrictEqual(plain(rt.call('api_emCompare', ['', false])), { off: true });
+  } finally { google.openById = real; }
+});
+
+store.close();
+fs.rmSync(dir, { recursive: true, force: true });
+console.log('\nEM Score engine: all ' + n + ' tests passed');

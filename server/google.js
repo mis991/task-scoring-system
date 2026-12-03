@@ -32,7 +32,7 @@ const serialToDate = n => new CDate(Math.round((n - 25569) * 86400000) - OFF);
 
 function RemoteSheet(book, title) { this.book = book; this.title = title; this.grid = null; this.changed = false; this.cleared = false; }
 RemoteSheet.prototype = {
-  _load() { if (!this.grid) this.grid = this.book._isNew(this.title) ? [] : (worker({ op: 'values', id: this.book.id, range: "'" + this.title.replace(/'/g, "''") + "'" }) || []); return this.grid; },
+  _load() { if (!this.grid) this.grid = this.book._isNew(this.title) ? [] : (worker({ op: 'values', id: this.book.id, range: "'" + this.title.replace(/'/g, "''") + "'", serial: !!this.book.serialDates }) || []); return this.grid; },
   getName() { return this.title; },
   getLastRow() { const g = this._load(); let n = g.length; while (n > 0 && (!g[n - 1] || g[n - 1].every(v => v === '' || v == null))) n--; return n; },
   getLastColumn() { return Math.max(0, ...this._load().map(r => (r || []).length)); },
@@ -94,6 +94,8 @@ RemoteBook.prototype = {
   insertSheet(n) { const s = new RemoteSheet(this, n); s.grid = []; this.sheets[n] = s; this.order.push(n); this.added.push(n); this.deleted = this.deleted.filter(x => x !== n); s.changed = true; this._dirty(); return s; },
   deleteSheet(s) { const t = s.title || s; delete this.sheets[t]; this.order = this.order.filter(x => x !== t); if (this._isNew(t)) this.added = this.added.filter(x => x !== t); else this.deleted.push(t); this._dirty(); },
   setSpreadsheetTimeZone() {},
+  /** Server only (the FMS reader): date cells are read as day numbers instead of display text, whatever the sheet's locale. */
+  withSerialDates() { this.serialDates = true; return this; },
 };
 
 function openById(id) {

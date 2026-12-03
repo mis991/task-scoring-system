@@ -16,7 +16,7 @@ const OFF = 330 * 60000;   // IST = UTC+5:30, no daylight saving (same as Apps S
 const pad = n => String(n).padStart(2, '0');
 const DN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const GS_FILES = ['Code', 'SeedData', 'SeedHistory', 'SeedDelegation', 'Logo', 'Seed', 'Delegation', 'Checklist', 'Mailer', 'Employee', 'Scoring'];
+const GS_FILES = ['Code', 'SeedData', 'SeedHistory', 'SeedDelegation', 'Logo', 'Seed', 'Delegation', 'Checklist', 'Mailer', 'Employee', 'Scoring', 'Fms'];
 
 function a1(ref) {   // "B7" / "A2:D" → {r, c, nr, nc}
   const m = /^([A-Z]+)(\d*)(?::([A-Z]+)(\d*))?$/i.exec(String(ref).trim());

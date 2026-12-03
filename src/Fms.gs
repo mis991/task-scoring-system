@@ -1,0 +1,253 @@
+/**
+ * FMS READER (EM Score, stage 1)
+ *
+ * Reads the raw task rows of every FMS Google Sheet that counts in the EM Score (D2C, Hiring & Induction, Firing),
+ * turns each step of each row into one line {system, doer, reference, step, planned, actual} and keeps them in the
+ * FmsSteps tab. The EM Score is calculated from that tab (stage 2) instead of the old scoring sheets.
+ *
+ * - The FMS sheets are only READ, never written.
+ * - A new FMS later = one new entry in FMS_SOURCES (sheet, doer, step columns).
+ * - Refreshed every 10 minutes (queueJob) and by "Update sheet now". A sheet that cannot be read keeps its last
+ *   good rows, and the EM page says which sheet failed and why.
+ * - Dates that cannot be read, or look wrong (done before the row was created, done in the future), are kept with
+ *   a Note so they can be listed on the EM page instead of being skipped silently.
+ */
+
+/** Veena's and Tabassum's sheets have the same layout. */
+const FMS_D2C_STEPS = [
+  ['Intimation to sales person', 'Q', 'R'],
+  ['Due Reminder intimation', 'V', 'W'],
+  ['First Follow-Up', 'AA', 'AB'],
+  ['Second follow-up', 'AF', 'AG'],
+  ['Third Follow-up', 'AK', 'AL'],
+  ['Fourth Follow-up & Escalation to Credit Team', 'AP', 'AQ'],
+];
+
+/**
+ * Every FMS that counts. sys = system key used by the score · empId/doer = who is scored for every step ·
+ * id/tab/firstRow = where the raw rows are (column A = reference) · steps = [name, planned column, actual column] ·
+ * shift = planned dates on a Sunday or a holiday of the app's Holidays tab move to the next working day, same time
+ *   (D2C only, as the old D-3A tab did with its own Holiday List — decided 3 Dec 2026: one company list, the app's) ·
+ * createdCol = column with the row's creation time (used only to flag impossible dates).
+ */
+const FMS_SOURCES = [
+  { sys: 'd2c', name: 'D2C FMS', empId: 'ID-25', doer: 'Veena', id: '1iPeJ-2f8VIYcg75HKTozw9XbT4JD6s6I-u1WgZO3LRc', tab: 'FMS', firstRow: 10, shift: true, steps: FMS_D2C_STEPS },
+  { sys: 'd2c', name: 'D2C FMS', empId: 'ID-26', doer: 'Tabassum', id: '1Z3wvimGlqbugcYkspRFSgL-o9QGaoLBVnr4914ienE8', tab: 'FMS', firstRow: 10, shift: true, steps: FMS_D2C_STEPS },
+  { sys: 'd2c', name: 'D2C FMS', empId: 'ID-27', doer: 'Sarika', id: '1MFbpR-LOHTHO2jrzdWJE8kl01-j_mjXkg3L1UYyXaKE', tab: 'FMS', firstRow: 10, shift: true,
+    steps: [
+      ['Sharing Invoice Copy', 'L', 'M'],
+      ['Sharing Bill Details with Buyer (Excel)', 'Q', 'R'],
+      ['Follow-up 1', 'V', 'W'],
+      ['Follow-up 2', 'AA', 'AB'],
+      ['Follow-up 3', 'AF', 'AG'],
+      ['Escalation to Director', 'AK', 'AL'],
+    ] },
+  { sys: 'hiring', name: 'Hiring & Induction', empId: 'ID-9', doer: 'Tasneem', id: '1TW8xxWnY-ncDC3LfF0IxOsqXq7zzm7J9R_THU6iL348', tab: 'FMS', firstRow: 10, createdCol: 'B',
+    steps: fmsEvery_('V', 4, ['Identify Hiring Need', 'Draft JD', 'Post Job Advertisement', 'Shortlist', 'Initial HR Interview', 'Technical Interview',
+      'Evaluate Feedback', 'Final Interview', 'Hiring Decision', 'Extend Job Offer', 'Candidate Accepts', 'Onboard New Employee', 'Whatsapp',
+      'Give Joining Letter', 'Orientation', 'Collect Documents', 'Training from Senior', 'Create Tally', 'Employee training']) },
+  { sys: 'firing', name: 'Firing FMS', empId: 'ID-9', doer: 'Tasneem', id: '1BsJj36WYkbAahZFjGFtQBwE9E-R8vFkqWu8JtD2X99c', tab: 'FMS', firstRow: 10, createdCol: 'B',
+    steps: fmsEvery_('M', 4, ['Resignation & Acknowledgement', 'Exit Interview', 'Clearance & Handover', 'Final Settlement', 'Documentation & Records Update',
+      'Exit Formalities Completion', 'Feedback to directors', 'Send Email to customers', 'Whatsapp']) },   // last = "Submit Resignation letter to MD", called Whatsapp in the scoring sheet
+];
+
+const FMS_SYS_NAME = { d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS' };
+
+/** Steps laid out every `gap` columns: planned in the first column, actual in the next. */
+function fmsEvery_(firstCol, gap, names) {
+  const c0 = fmsColNum_(firstCol);
+  return names.map(function (n, k) { return [n, fmsColName_(c0 + k * gap), fmsColName_(c0 + k * gap + 1)]; });
+}
+
+function fmsColNum_(a) { return String(a).toUpperCase().split('').reduce(function (n, ch) { return n * 26 + ch.charCodeAt(0) - 64; }, 0); }
+function fmsColName_(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+
+/** One source = one doer in one sheet. */
+function fmsSrcKey_(src) { return src.sys + '|' + src.empId; }
+
+/* ------------------------------ dates ------------------------------ */
+
+const FMS_IST_MS = 330 * 60000;
+
+/** IST wall-clock → Date (no Utilities needed, same result in Apps Script and on the server). */
+function fmsIst_(y, mo, d, h, mi, s) {
+  const t = Date.UTC(y, mo - 1, d, h || 0, mi || 0, s || 0);
+  const x = new Date(t);
+  if (x.getUTCFullYear() !== y || x.getUTCMonth() !== mo - 1 || x.getUTCDate() !== d) return null;   // 31/02 etc.
+  return new Date(t - FMS_IST_MS);
+}
+
+/**
+ * Reads one cell as a date-time. Returns {d: Date} · {blank: true} · {bad: 'text'} and, when the day and month
+ * had to be swapped to make sense, {swapped: true}.
+ *  - real dates (Apps Script) as they are
+ *  - numbers = sheet day numbers (the server reads date cells this way, so a sheet's locale never matters), also when stored as text
+ *  - text dd/MM/yyyy [HH:mm[:ss]] (the format of the FMS step columns); a text that only makes sense as MM/dd is read that way and flagged
+ */
+function fmsDate_(v) {
+  if (v === '' || v === null || v === undefined) return { blank: true };
+  if (v instanceof Date) return isNaN(v.getTime()) ? { bad: String(v) } : { d: v };
+  if (typeof v === 'number') {
+    if (!(v > 20000 && v < 80000)) return { bad: String(v) };   // 1954 … 2119
+    return { d: new Date(Math.round((v - 25569) * 86400000) - FMS_IST_MS) };
+  }
+  const s = String(v).trim();
+  if (!s) return { blank: true };
+  if (/^\d{5}(\.\d+)?$/.test(s)) return fmsDate_(Number(s));   // a day number pasted as text (the old sheets count it as a date)
+  let m = /^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})(?:[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AaPp][Mm])?)?$/.exec(s);
+  if (m) {
+    let day = +m[1], mon = +m[2], swapped = false;
+    if (mon > 12 && day <= 12) { const t = day; day = mon; mon = t; swapped = true; }
+    let h = m[4] ? +m[4] : 0;
+    if (m[7]) { const pm = /p/i.test(m[7]); if (h === 12) h = pm ? 12 : 0; else if (pm) h += 12; }
+    const d = h < 24 && (!m[5] || +m[5] < 60) ? fmsIst_(+m[3], mon, day, h, m[5] ? +m[5] : 0, m[6] ? +m[6] : 0) : null;
+    return d ? (swapped ? { d: d, swapped: true } : { d: d }) : { bad: s };
+  }
+  m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (m) { const d = fmsIst_(+m[1], +m[2], +m[3], m[4] ? +m[4] : 0, m[5] ? +m[5] : 0, m[6] ? +m[6] : 0); return d ? { d: d } : { bad: s }; }
+  return { bad: s };
+}
+
+/** Planned date of a step after the D-3A rule: Sunday / holiday → next working day, same time. */
+function fmsShift_(d, hol) {
+  const y = ymd_(d), n = nextWorkingDay_(y, hol);
+  return n === y ? d : new Date(d.getTime() + (dayNum_(n) - dayNum_(y)) * 86400000);
+}
+
+/* ------------------------------ reading ------------------------------ */
+
+/** All steps of one source, as FmsSteps objects. Throws if the sheet cannot be read. */
+function fmsReadSource_(src, now, hol) {
+  const book = SpreadsheetApp.openById(src.id);
+  if (typeof book.withSerialDates === 'function') book.withSerialDates();   // server: read date cells as day numbers
+  const sh = book.getSheetByName(src.tab);
+  if (!sh) throw new Error('Tab "' + src.tab + '" not found.');
+  const lr = sh.getLastRow();
+  if (lr < src.firstRow) return [];
+  const steps = src.steps.map(function (s) { return { name: s[0], p: fmsColNum_(s[1]) - 1, a: fmsColNum_(s[2]) - 1 }; });
+  const created = src.createdCol ? fmsColNum_(src.createdCol) - 1 : -1;
+  const width = Math.max.apply(null, steps.map(function (s) { return s.a + 1; }).concat([created + 1, 1]));
+  const vals = sh.getRange(src.firstRow, 1, lr - src.firstRow + 1, width).getValues();
+  const soon = now.getTime() + 3600000, seen = {}, out = [];
+  vals.forEach(function (r, i) {
+    const ref = String(r[0] == null ? '' : r[0]).trim();
+    if (!ref) return;
+    const rowNo = src.firstRow + i;
+    const c = created >= 0 ? fmsDate_(r[created]) : {};
+    const early = c.d ? c.d.getTime() - 86400000 : null;   // a day of slack for typing / time-zone slips
+    steps.forEach(function (st, k) {
+      const p = fmsDate_(r[st.p]), a = fmsDate_(r[st.a]);
+      if (p.blank && a.blank) return;   // step not reached yet
+      const notes = [];
+      if (p.bad) notes.push('planned date not readable: "' + p.bad.slice(0, 40) + '"');
+      if (a.bad) notes.push('done date not readable: "' + a.bad.slice(0, 40) + '"');
+      if (p.swapped) notes.push('planned date read as month/day');
+      if (a.swapped) notes.push('done date read as month/day');
+      if (p.blank && a.d) notes.push('done but no planned date');
+      if (a.d && a.d.getTime() > soon) notes.push('done date is in the future');
+      if (early !== null && p.d && p.d.getTime() < early) notes.push('planned before the row was created');
+      if (early !== null && a.d && a.d.getTime() < early) notes.push('done before the row was created');
+      let key = src.sys + '|' + src.empId + '|' + ref + '|' + (k + 1);
+      if (seen[key]) { notes.push('reference ' + ref + ' appears more than once (row ' + rowNo + ')'); key += '@' + rowNo; }
+      seen[key] = true;
+      out.push({
+        Key: key, Sys: src.sys, EmpID: src.empId, Doer: src.doer, Ref: ref, StepNo: k + 1, Step: st.name,
+        SheetPlanned: p.d || '', Planned: p.d ? (src.shift ? fmsShift_(p.d, hol) : p.d) : '', Actual: a.d || '', Note: notes.join('; '),
+      });
+    });
+  });
+  return out;
+}
+
+function fmsErrorText_(e) {
+  const m = String((e && e.message) || e || '');
+  if (/not connected|GOOGLE_SERVICE_ACCOUNT_FILE/i.test(m)) return 'Google Sheets is not connected on this server (no service account yet).';
+  if (/not found|does not exist|Requested entity/i.test(m)) return 'Sheet not found (' + m.slice(0, 100) + ')';
+  if (/permission|access|denied|authoriz|403/i.test(m)) return 'No permission to read this sheet — share it as Viewer with the app\'s Google account.';
+  return m.slice(0, 250);
+}
+
+/** Short fingerprint of the rows, to rewrite FmsSteps (and mark the EM Score dirty) only when something changed. */
+function fmsHash_(rows) {
+  let h = 5381, n = 0;
+  rows.forEach(function (o) {
+    const str = [o.Key, o.Step, o.SheetPlanned instanceof Date ? o.SheetPlanned.getTime() : '', o.Planned instanceof Date ? o.Planned.getTime() : '',
+      o.Actual instanceof Date ? o.Actual.getTime() : '', o.Note].join('|');
+    for (let k = 0; k < str.length; k++) h = ((h * 33) ^ str.charCodeAt(k)) >>> 0;
+    n += str.length;
+  });
+  return rows.length + ':' + h.toString(36) + ':' + n;
+}
+
+/**
+ * Reads every FMS sheet and refreshes FmsSteps. Not more than every 9 minutes unless opts.force.
+ * Returns the status of every source (also kept in the FMS_STATUS property for the EM page).
+ */
+function fmsRefresh_(opts) {
+  opts = opts || {};
+  const props = PropertiesService.getScriptProperties();
+  if (!opts.force && Date.now() - Number(props.getProperty('FMS_READ_TS') || 0) < 9 * 60000) return fmsStatus_();
+  props.setProperty('FMS_READ_TS', String(Date.now()));
+  const now = new Date(), status = fmsStatus_().sources, fresh = {}, hol = holidaySet_();   // a holiday added in the app moves D2C steps at the next read
+  FMS_SOURCES.forEach(function (src) {
+    const k = fmsSrcKey_(src), st = status[k] || {};
+    st.name = src.name; st.doer = src.doer; st.empId = src.empId;
+    try {
+      fresh[k] = fmsReadSource_(src, now, hol);
+      st.ok = true; st.error = ''; st.at = stamp_(now);
+      st.steps = fresh[k].length;
+      st.flagged = fresh[k].filter(function (o) { return o.Note; }).length;
+    } catch (e) {
+      st.ok = false; st.error = fmsErrorText_(e); st.triedAt = stamp_(now);   // st.at stays = time of the last good read
+    }
+    status[k] = st;
+  });
+  props.setProperty('FMS_STATUS', JSON.stringify(status));
+  if (!Object.keys(fresh).length) return fmsStatus_();
+  withLock_(function () {
+    const old = readAll_(SHEET.FMS);
+    const rows = [];
+    FMS_SOURCES.forEach(function (src) {
+      const k = fmsSrcKey_(src);
+      if (fresh[k]) Array.prototype.push.apply(rows, fresh[k]);
+      else old.forEach(function (o) { if (o.Sys + '|' + o.EmpID === k) { delete o._row; rows.push(o); } });   // keep the last good copy
+    });
+    const hash = fmsHash_(rows);
+    if (hash === props.getProperty('FMS_HASH')) return;
+    fmsWriteTab_(rows);
+    props.setProperty('FMS_HASH', hash);
+    props.setProperty('EM_DIRTY', '1');
+  });
+  return fmsStatus_();
+}
+
+/** Replaces the whole FmsSteps tab. */
+function fmsWriteTab_(rows) {
+  const s = sh_(SHEET.FMS), n = COLS.FmsSteps.length, lr = s.getLastRow();
+  if (lr >= 2) s.getRange(2, 1, lr - 1, n).clearContent();
+  if (!rows.length) return;
+  const need = rows.length + 1 - s.getMaxRows();
+  if (need > 0 && typeof s.insertRowsAfter === 'function') s.insertRowsAfter(s.getMaxRows(), need);
+  s.getRange(2, 1, rows.length, n).setValues(rows.map(function (o) { return rowFromObj_(SHEET.FMS, o); }));
+}
+
+/** What the EM page shows about the FMS sheets: every source's last read, and the steps whose dates need a look. */
+function fmsStatus_() {
+  let sources = {};
+  try { sources = JSON.parse(PropertiesService.getScriptProperties().getProperty('FMS_STATUS') || '{}') || {}; } catch (e) { sources = {}; }
+  return { sources: sources };
+}
+
+function fmsProblems_() {
+  return readAll_(SHEET.FMS).filter(function (o) { return o.Note; }).map(function (o) {
+    return { sys: FMS_SYS_NAME[o.Sys] || o.Sys, doer: o.Doer, ref: o.Ref, step: o.Step, planned: stamp_(o.SheetPlanned), actual: stamp_(o.Actual), note: o.Note };
+  });
+}
+
+/** Admin: FMS sheets status + problem list (EM page). refresh = read the sheets now. */
+function api_fmsStatus(token, refresh) {
+  requireAdmin_(token);
+  const st = refresh ? fmsRefresh_({ force: true }) : fmsStatus_();
+  st.problems = fmsProblems_();
+  return st;
+}

@@ -59,6 +59,7 @@ function nightlyJob() {
 
 /** Every 10 min — send whatever is queued. */
 function queueJob() {
+  try { fmsRefresh_({}); } catch (e) { console.error(e); }   // FMS sheets (D2C / Hiring / Firing) → FmsSteps, at most every 9 minutes
   try { emSyncIfDirty_(); } catch (e) { console.error(e); }   // EM Score tabs + live sheet, only when something changed
   const s = SpreadsheetApp.getActive().getSheetByName(SHEET.QUEUE);
   if (!s || s.getLastRow() < 2) return;
