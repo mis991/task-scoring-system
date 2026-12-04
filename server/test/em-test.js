@@ -341,7 +341,59 @@ t('Old vs New: reading the original (week cells, values), keeping the copy, fail
     assert.ok(!none.rows && /No permission/.test(none.error));
     rt.evalJs("PropertiesService.getScriptProperties().setProperty('EM_SOURCE_ID', '')");
     assert.deepStrictEqual(plain(rt.call('api_emCompare', ['', false])), { off: true });
+    // the copy cannot be kept (Apps Script: value too large) → the comparison is still shown, without a false "read failed"
+    rt.evalJs("PropertiesService.getScriptProperties().deleteProperty('EM_SOURCE_ID')");
+    fail = '';
+    const P = rt.evalJs('PropertiesService.getScriptProperties()'), set = P.setProperty;
+    P.setProperty = function (k, v) { if (k === 'EM_OLD') throw new Error('Argument too large: value'); return set.call(this, k, v); };
+    try {
+      const big = plain(rt.call('api_emCompare', ['', true]));
+      assert.strictEqual(big.error, '');
+      assert.ok(big.rows.length > 0);
+    } finally { P.setProperty = set; }
   } finally { google.openById = real; }
+});
+
+t('Old vs New: the kept copy is packed small (Apps Script: 9 KB per value) and reads back the same', () => {
+  const rows = {};
+  for (let i = 1; i <= 60; i++) rows['ID-' + i] = { name: 'A rather long employee name ' + i, location: 'Alco - Factory', fms: -45.28, del: 'N/A', final: -45.28, assigned: 31, completed: 9, icon: '!',
+    cl: [-54.84, -35.71], d2c: ['N/A', 'N/A'], hiring: ['', ''], firing: ['N/A', 'N/A'] };
+  const o = { from: '2026-11-23', at: '03/12/2026 10:00', stale: [{ key: 'factory', name: 'Factory Checklist', week: '2026-11-16' }], rows };
+  const txt = C.emOldPack_(o);
+  assert.ok(txt.length < 9000, 'packed ' + txt.length + ' bytes');
+  assert.deepStrictEqual(plain(C.emOldUnpack_(txt)), o);
+  assert.strictEqual(C.emOldUnpack_('{"from":"2026-11-23","rows":{}}'), null);   // a copy in the earlier format is read again
+});
+
+t('Old vs New: a D2C step moved over several holidays, or by a holiday only the old list has', () => {
+  // app holiday Mon 23 Nov (not in the old list): Sun 22 → app Tue 24, old sheet Mon 23; done Tue 12:00 = on time only in the app
+  const c = cmp({ fms: [step('d2c', 'ID-27', 2, '2026-11-22 19:00', '2026-11-24 19:00', '2026-11-24 12:00')] },
+    o => Object.assign(o['ID-27'], { d2c: [0, -100], fms: -50, final: -50 }), { hol: { '2026-11-23': 'Test holiday' } });
+  assert.deepStrictEqual(why(c.row('ID-27')), ['explained', ['holiday'], []]);
+  // 10 Nov is in the old list only: the old sheet moved it to 11 Nov, the app kept 10 Nov
+  const f = plain(C.emCompareFacts_([Object.assign(step('d2c', 'ID-25', 2, '2026-11-10 19:00', '2026-11-10 19:00', ''), {})], '2026-11-09', {}));
+  assert.strictEqual(f['ID-25'].holidayMoved, 1);
+});
+
+t('corrections: one dated on the Sunday of Last Week still counts there', () => {
+  const r = run('last', { adj: [{ empId: 'ID-2', sys: 'cl', date: '2026-11-29', dA: 1, dC: 1, dT: 1 }] });
+  assert.deepStrictEqual(cnt(r.row('ID-2').sys.cl), [1, 1, 1]);
+});
+
+t('corrections: Factory / ALCO checklist corrections made with the old method are listed, not applied', () => {
+  const data = { cl: [cl('ID-28', '2026-11-24', '2026-11-24 10:00'), cl('ID-2', '2026-11-24', '2026-11-24 10:00')],
+    adj: [{ empId: 'ID-28', sys: 'cl', date: '2026-11-24', dA: 5, dC: 0, dT: 0, oldBase: true }, { empId: 'ID-2', sys: 'cl', date: '2026-11-24', dA: 1, dC: 0, dT: 0, oldBase: true },
+      { empId: 'ID-28', sys: 'del', date: '2026-11-24', dA: 1, dC: 1, dT: 1, oldBase: false }] };
+  const r = run('last', data), f = r.row('ID-28'), o = r.row('ID-2');
+  assert.deepStrictEqual(cnt(f.sys.cl), [1, 1, 1]);                                  // Factory: not applied
+  assert.deepStrictEqual([f.adj[0].notApplied, cnt(f.sys.del)], [true, [1, 1, 1]]);  // still listed; other corrections apply
+  assert.deepStrictEqual(cnt(o.sys.cl), [2, 1, 1]);                                  // Office checklist was always the app's: applied
+  // which corrections are "old method": created before the app first scored with the new method
+  const since = rt.call('emMethodSince_', []);
+  rt.evalJs("appendRows_(SHEET.ADJ, [{ AdjID: 'Aold', EmpID: 'ID-28', Name: 'x', Sys: 'cl', Date: '2026-11-24', dAssigned: 1, dCompleted: 0, dOnTime: 0, Reason: 'old', CreatedAt: new Date(" + (since - 86400000) + "), CreatedBy: 'App', Status: 'Active' }," +
+    " { AdjID: 'Anew', EmpID: 'ID-28', Name: 'x', Sys: 'cl', Date: '2026-11-24', dAssigned: 1, dCompleted: 0, dOnTime: 0, Reason: 'new', CreatedAt: new Date(" + (since + 1000) + "), CreatedBy: 'App', Status: 'Active' }])");
+  const list = plain(rt.call('emAdjustments_', []));
+  assert.deepStrictEqual(['Aold', 'Anew'].map(id => list.find(a => a.id === id).oldBase), [true, false]);
 });
 
 store.close();

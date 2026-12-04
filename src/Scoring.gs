@@ -291,6 +291,30 @@ function emOldFetch_(today) {
   return { from: P.from, rows: rows, stale: stale, at: stamp_(new Date()) };
 }
 
+/** EM_OLD keeps the read copy for the week. Packed as arrays: Apps Script allows 9 KB per property value (objects were ~10 KB). */
+const EM_OLD_F = ['name', 'location', 'fms', 'del', 'final', 'assigned', 'completed', 'icon'];
+function emOldPack_(o) {
+  const rows = {};
+  Object.keys(o.rows).forEach(function (id) {
+    const r = o.rows[id];
+    rows[id] = EM_OLD_F.map(function (f) { return r[f]; }).concat(r.cl, r.d2c, r.hiring, r.firing);
+  });
+  return JSON.stringify({ v: 2, from: o.from, at: o.at, stale: o.stale, rows: rows });
+}
+function emOldUnpack_(txt) {
+  let j = null;
+  try { j = JSON.parse(txt || 'null'); } catch (e) { return null; }
+  if (!j || j.v !== 2 || !j.rows) return null;
+  const rows = {};
+  Object.keys(j.rows).forEach(function (id) {
+    const a = j.rows[id], r = {};
+    EM_OLD_F.forEach(function (f, i) { r[f] = a[i]; });
+    r.cl = a.slice(8, 10); r.d2c = a.slice(10, 12); r.hiring = a.slice(12, 14); r.firing = a.slice(14, 16);
+    rows[id] = r;
+  });
+  return { from: j.from, at: j.at, stale: j.stale || [], rows: rows };
+}
+
 function emOldErrorText_(e) {
   const m = String((e && e.message) || e || '');
   if (/not connected|GOOGLE_SERVICE_ACCOUNT_FILE/i.test(m)) return 'Google Sheets is not connected on this server (no service account yet).';
@@ -306,11 +330,14 @@ function emCompareFacts_(fms, from, hol) {
   const F = function (id) { return f[id] = f[id] || { sundayHiring: 0, sundayFiring: 0, d2cMonday: 0, holidayMoved: 0 }; };
   (fms || []).forEach(function (o) {
     const sp = o.SheetPlanned instanceof Date ? ymd_(o.SheetPlanned) : '', pl = o.Planned instanceof Date ? ymd_(o.Planned) : '';
-    if (!sp || sp < addDays_(from, -2) || sp >= end) return;
+    if (!sp || sp < addDays_(from, -14) || sp >= end) return;   // a step can be moved over several holidays into the week
     const id = String(o.EmpID), sys = String(o.Sys);
     if ((sys === 'hiring' || sys === 'firing') && sp >= from && isoWeekday_(sp) === 7) F(id)[sys === 'hiring' ? 'sundayHiring' : 'sundayFiring']++;
     if (sys === 'd2c' && Number(o.StepNo) === 1 && pl === from) F(id).d2cMonday++;
-    if (sys === 'd2c' && pl !== sp && hol[sp] && !old[sp] && (pl >= from && pl < end || sp >= from)) F(id).holidayMoved++;
+    if (sys === 'd2c' && sp) {   // the old D2C sheets moved Sunday / holiday steps with their own Holiday List, the app with its Holidays tab
+      const op = nextWorkingDay_(sp, old);
+      if (op !== pl && (pl >= from && pl < end || op >= from && op < end)) F(id).holidayMoved++;
+    }
   });
   return f;
 }
@@ -406,12 +433,15 @@ function api_emCompare(token, refresh) {
   requireAdmin_(token);
   const props = PropertiesService.getScriptProperties(), P = emPeriod_('last');
   if (!emSourceId_()) return { off: true };
-  let old = null, error = '';
-  try { old = JSON.parse(props.getProperty('EM_OLD') || 'null'); } catch (e) { old = null; }
+  let old = emOldUnpack_(props.getProperty('EM_OLD')), error = '';
   if (old && old.from !== P.from) old = null;
   if (refresh || !old) {
-    try { old = emOldFetch_(); props.setProperty('EM_OLD', JSON.stringify(old)); }
-    catch (e) { error = emOldErrorText_(e); }
+    let fresh = null;
+    try { fresh = emOldFetch_(); } catch (e) { error = emOldErrorText_(e); }
+    if (fresh) {
+      old = fresh;
+      try { props.setProperty('EM_OLD', emOldPack_(fresh)); } catch (e) { console.error('EM_OLD not kept: ' + e.message); }   // not keeping the copy only means it is read again next time
+    }
   }
   if (!old) return { error: error, period: P };
   const res = emCompare_(old, {});
@@ -483,8 +513,9 @@ function emCompute_(key, opts) {
 
   // manual corrections (EmAdjust) dated inside this period
   const adjBy = {};
+  const adjTo = P.key === 'last' ? addDays_(P.from, 6) : P.to;   // Last Week is scored Mon–Sat, but a correction dated on its Sunday still belongs to it
   data.adj.forEach(function (a) {
-    if (a.date < P.from || a.date > P.to) return;
+    if (a.date < P.from || a.date > adjTo) return;
     (adjBy[a.empId] = adjBy[a.empId] || []).push(a);
   });
 
@@ -499,7 +530,10 @@ function emCompute_(key, opts) {
     const noFms = emNoFms_(loc);
     const n = {}, st = {};   // n = counts incl. corrections, before clamping (api_emAdjust adds its delta to this)
     EM_SYS.forEach(function (k) { n[k] = { a: x[k].a, c: x[k].c, t: x[k].t }; });
-    adj.forEach(function (a) { const s = n[a.sys]; if (s) { s.a += a.dA; s.c += a.dC; s.t += a.dT; } });
+    adj.forEach(function (a) {
+      if (a.oldBase && a.sys === 'cl' && EM_LOC_SRC[loc]) { a.notApplied = true; return; }   // see emMethodSince_
+      const s = n[a.sys]; if (s) { s.a += a.dA; s.c += a.dC; s.t += a.dT; }
+    });
     EM_SYS.forEach(function (k) { st[k] = emStats_(n[k]); });
     st.cl.src = 'app';
     const fmsSys = noFms ? [] : EM_FMS_SYS.filter(function (k) { return st[k].assigned > 0; });
@@ -566,14 +600,28 @@ function emFmsInfo_() {
 function emAdjustments_() {
   let rows = [];
   try { rows = readAll_(SHEET.ADJ); } catch (e) { return []; }
+  const since = emMethodSince_();
   return rows.filter(function (a) { return String(a.Status) !== 'Removed'; }).map(function (a) {
     return {
       id: String(a.AdjID), empId: String(a.EmpID), name: a.Name, sys: EM_SYS.indexOf(String(a.Sys)) >= 0 ? String(a.Sys) : 'cl',
       date: a.Date instanceof Date ? ymd_(a.Date) : String(a.Date).slice(0, 10),
       dA: Number(a.dAssigned) || 0, dC: Number(a.dCompleted) || 0, dT: Number(a.dOnTime) || 0,
       reason: String(a.Reason || ''), at: stamp_(a.CreatedAt), by: String(a.CreatedBy || ''),
+      oldBase: String(a.Sys) === 'cl' && a.CreatedAt instanceof Date && a.CreatedAt.getTime() < since,
     };
   });
+}
+
+/**
+ * When this app first scored with the new method (FMS from raw rows). Before it, a PC Checklist correction of a
+ * Factory / ALCO person was a +/− on counts that included the original dashboard's numbers: on the app's own rows the
+ * same +/− would be wrong, so such corrections are not applied (they are listed, to be entered again if still needed).
+ */
+function emMethodSince_() {
+  const props = PropertiesService.getScriptProperties();
+  let v = Number(props.getProperty('EM_METHOD2_AT'));
+  if (!v) { v = Date.now(); props.setProperty('EM_METHOD2_AT', String(v)); }
+  return v;
 }
 
 /**
@@ -840,12 +888,14 @@ function emWriteDetail_(ss, results) {
   });
 }
 
+const EM_OLD_ADJ_NOTE = 'Not applied: made when this checklist came from the original dashboard — enter it again if still needed';
+
 function emWriteAdjust_(ss, adj) {
   const sh = emSheet_(ss, EM_TABS.adjust);
-  const head = ['Date', 'EmpID', 'Name', 'System', 'Assigned +/−', 'Completed +/−', 'On time +/−', 'Reason', 'Changed at', 'By', 'ID'];
+  const head = ['Date', 'EmpID', 'Name', 'System', 'Assigned +/−', 'Completed +/−', 'On time +/−', 'Reason', 'Changed at', 'By', 'ID', 'Note'];
   sh.getRange(1, 1, 1, head.length).setValues([head]);
   const vals = adj.slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; }).map(function (a) {
-    return [a.date, a.empId, a.name, EM_SYS_NAME[a.sys] || a.sys, a.dA, a.dC, a.dT, a.reason, a.at, a.by, a.id];
+    return [a.date, a.empId, a.name, EM_SYS_NAME[a.sys] || a.sys, a.dA, a.dC, a.dT, a.reason, a.at, a.by, a.id, a.notApplied ? EM_OLD_ADJ_NOTE : ''];
   });
   if (vals.length) sh.getRange(2, 1, vals.length, head.length).setValues(vals);
   else sh.getRange(2, 1).setValue('No manual corrections.');

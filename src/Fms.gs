@@ -189,6 +189,8 @@ function fmsRefresh_(opts) {
   if (!opts.force && Date.now() - Number(props.getProperty('FMS_READ_TS') || 0) < 9 * 60000) return fmsStatus_();
   props.setProperty('FMS_READ_TS', String(Date.now()));
   const now = new Date(), status = fmsStatus_().sources, fresh = {}, hol = holidaySet_();   // a holiday added in the app moves D2C steps at the next read
+  const health = function () { return FMS_SOURCES.map(function (src) { const x = status[fmsSrcKey_(src)] || {}; return (x.ok ? 1 : 0) + (x.error || ''); }).join('|'); };
+  const before = health();
   FMS_SOURCES.forEach(function (src) {
     const k = fmsSrcKey_(src), st = status[k] || {};
     st.name = src.name; st.doer = src.doer; st.empId = src.empId;
@@ -203,6 +205,7 @@ function fmsRefresh_(opts) {
     status[k] = st;
   });
   props.setProperty('FMS_STATUS', JSON.stringify(status));
+  if (health() !== before) props.setProperty('EM_DIRTY', '1');   // a sheet stopped (or started) being readable: the EM tabs' note must change
   if (!Object.keys(fresh).length) return fmsStatus_();
   withLock_(function () {
     const old = readAll_(SHEET.FMS);

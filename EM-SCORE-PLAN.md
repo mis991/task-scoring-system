@@ -213,8 +213,25 @@ The step lists are copied exactly from the current scoring sheets, so the same s
   - Hiring / Firing were not in the dry run (their steps need the service account).
 - **Tests**: `em-test.js` 28 (adds one per reason, an unexplained case, people in only one of the two, and reading the original through a fake sheet: week cells, keeping the copy, failed re-read, switched off) · `fms-test.js` 8 · `server-test.js` 38.
 
+**Review fixes (4 Dec 2026)**, after a code review of Stages 1–4:
+- The kept copy of the old dashboard (`EM_OLD`) is packed as arrays: 5.2 KB instead of 10.4 KB. Apps Script allows 9 KB per value. If keeping it fails, the comparison is still shown, without a false "re-read failed".
+- PC Checklist corrections of **Factory / ALCO** people made before the new method (`EM_METHOD2_AT`, set the first time the new code scores) are **not applied**: they were +/− on counts that included the original dashboard's numbers.
+  - They are still listed (page popup, `EM Corrections` Note column, Excel) so they can be entered again if still needed.
+  - The local database has none; check the live data at go-live.
+- A correction dated on the Sunday of Last Week counts in Last Week again (as before the Mon–Sat change).
+- Holiday reason: the old D2C list's move is calculated and compared with the app's. This covers a step moved over several holidays and a holiday only the old list has.
+- An FMS sheet that stops (or starts) being readable marks the EM Score for rewriting, so the sheet's note follows.
+- The Old vs New tab reads again when the page was left open into a new week.
+- Tests: `em-test.js` 32 · `fms-test.js` 9 · `server-test.js` 38. Dry run 23–28 Nov unchanged: 51 same, 1 explained, 0 unexplained.
+
 ### Stage 5: Server go-live
 - [ ] Google service account created; key placed on the server (`GOOGLE_SERVICE_ACCOUNT_FILE`).
+  - 4 Dec 2026: the existing `d2c-dashboard@rare-mechanic-515616-n3.iam.gserviceaccount.com` is reused, connected on the local PC only.
+    - The local **live EM sheet is switched off** in Settings, and the server refuses writes to the FMS sheets and the old dashboard.
+    - All 5 FMS sheets and the old dashboard read fine (Tabassum, Hiring and the old dashboard only through "anyone with the link").
+    - Steps read: Veena 4,386 · Tabassum 3,395 · Sarika 948 · Hiring 378 (57 dates to check) · Firing 97 (43 dates to check).
+    - Old vs New, live, Last Week 23–28 Nov, **with Hiring / Firing**: 51 same, 1 explained (Tabassum, done-on-time count), **0 unexplained**.
+    - Most Hiring / Firing flags say "planned / done before the row was created": check column B (row created) of those sheets.
 - [ ] The 5 raw FMS sheets + the old EM dashboard shared with the service-account email as **Viewer**; the live EM sheet as **Editor**.
 - [ ] Deploy to the VPS (`server/deploy/`), HTTPS, `APP_PASSWORD` set, backups checked.
 - [ ] After week 2: old dashboard retired, comparison view removed.

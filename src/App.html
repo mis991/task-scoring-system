@@ -1227,7 +1227,7 @@ function emWorkbook(r) {
   r.rows.forEach(z => (z.items || []).forEach(i => tasks.rows.push([z.empId, z.name, EM_SYS_LABEL[i.sys] || i.sys, i.ref, i.task, i.due ? dmy(i.due) : '', i.done ? dmy(i.done) : '', i.status])));
   if (tasks.rows.length === 1) tasks.rows.push(['No task was due in this period.']);
   const adj = { name: 'Corrections', rows: [['Date', 'EmpID', 'Name', 'System', 'Assigned +/−', 'Completed +/−', 'On time +/−', 'Reason', 'Changed at', 'By']], styles: [1], widths: [12, 9, 24, 18, 12, 13, 12, 50, 18, 10], freeze: 1 };
-  r.rows.forEach(z => (z.adj || []).forEach(a => adj.rows.push([dmy(a.date), z.empId, z.name, EM_SYS_LABEL[a.sys] || a.sys, a.dA, a.dC, a.dT, a.reason, a.at, a.by])));
+  r.rows.forEach(z => (z.adj || []).forEach(a => adj.rows.push([dmy(a.date), z.empId, z.name, EM_SYS_LABEL[a.sys] || a.sys, a.dA, a.dC, a.dT, a.reason + (a.notApplied ? '  [NOT APPLIED: made when this checklist came from the original dashboard — enter it again if still needed]' : ''), a.at, a.by])));
   if (adj.rows.length === 1) adj.rows.push(['No manual corrections in this period.']);
   return { blob: XL.book([sum, det, tasks, adj]), file: ('ZV EM Score - ' + P.title + ' (' + P.from + ' to ' + P.to + ').xlsx').replace(/[\\\/:*?"<>|]/g, '-') };
 }
@@ -1286,6 +1286,8 @@ VIEWS['em/compare'] = el => {
     const q = $('#cmpQ'); if (q && S.f.cmpQ) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   };
   if (!S.f.cmpOnly) S.f.cmpOnly = 'diff';
+  const mon = addD(TODAY(), 1 - (new Date(TODAY() + 'T12:00:00Z').getUTCDay() || 7) - 7);   // Monday of Last Week
+  if (S.emCmp && S.emCmp.period && S.emCmp.period.from !== mon) S.emCmp = null;   // page left open into a new week
   draw();
   if (!S.emCmp) api('api_emCompare', false).then(r => { S.emCmp = r; if (S.route === 'em/compare') draw(); }).catch(e => { el.innerHTML = `<div class="card"><div class="boot" style="min-height:200px"><div>${esc(e.message)}</div></div></div>`; });
 };
@@ -1346,7 +1348,7 @@ function openEmEdit(id) {
   const inp = (sys, f, v) => `<input type="number" class="inp num" min="0" max="5000" step="1" id="emE_${sys}_${f}" value="${v}" style="max-width:96px">`;
   const SY = x.systems || ['cl', 'del'], cur = sys => x.sys[sys];
   const sysRow = (sys, l) => `<tr><td><b>${l}</b><div class="sub">now ${cur(sys).assigned} / ${cur(sys).completed} / ${cur(sys).onTime}</div></td><td>${inp(sys, 'a', cur(sys).assigned)}</td><td>${inp(sys, 'c', cur(sys).completed)}</td><td>${inp(sys, 't', cur(sys).onTime)}</td><td id="emE_${sys}_s"></td></tr>`;
-  const adjList = (x.adj || []).map(a => `<tr><td class="num">${dmy(a.date)}</td><td>${esc(EM_SYS_LABEL[a.sys] || a.sys)}</td><td class="num">${[a.dA, a.dC, a.dT].map(v => (v > 0 ? '+' : '') + v).join(' / ')}</td><td>${esc(a.reason)}<div class="sub">${esc(a.at || '')}</div></td><td><button class="btn ghost sm" data-undo="${esc(a.id)}">${ic('undo', 'sm')} Undo</button></td></tr>`).join('');
+  const adjList = (x.adj || []).map(a => `<tr><td class="num">${dmy(a.date)}</td><td>${esc(EM_SYS_LABEL[a.sys] || a.sys)}</td><td class="num">${[a.dA, a.dC, a.dT].map(v => (v > 0 ? '+' : '') + v).join(' / ')}</td><td>${esc(a.reason)}<div class="sub">${esc(a.at || '')}</div>${a.notApplied ? '<div class="sub" style="color:var(--red)">Not applied: made when this checklist came from the original dashboard — enter it again if still needed</div>' : ''}</td><td><button class="btn ghost sm" data-undo="${esc(a.id)}">${ic('undo', 'sm')} Undo</button></td></tr>`).join('');
   const ov = modal(mHead('Edit EM Score — ' + esc(x.name), `${esc(x.empId)} · ${esc(P.title)} (${dmy(P.from)} – ${dmy(P.to)})`) + `
     <form class="mdl-b form" autocomplete="off" onsubmit="return false">
       <div class="note info" style="margin:0 0 12px">${ic('alert', 'sm')}<span>Type the <b>correct totals</b>. The tasks themselves are not changed — a correction with your reason is saved, the score and the live sheet re-calculate at once, and you can <b>Undo</b> it any time. To fix one task (wrong date, done earlier, wrong doer) better use Edit on that task.</span></div>

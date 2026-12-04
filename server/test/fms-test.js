@@ -169,6 +169,21 @@ t('problem list for the EM page', () => {
   assert.ok(p.some(x => x.sys === 'Hiring & Induction' && x.ref === 'AE-2'));
 });
 
+t('a sheet that stops (or starts) being readable marks the EM Score dirty, even with no new steps', () => {
+  const setDirty = v => rt.evalJs("PropertiesService.getScriptProperties().setProperty('EM_DIRTY', '" + v + "')");
+  rt.call('fmsRefresh_', [{ force: true }]);
+  setDirty('0');
+  failing.add(V.id);
+  rt.call('fmsRefresh_', [{ force: true }]);
+  assert.strictEqual(prop('EM_DIRTY'), '1');           // rows kept (same hash), but the status changed
+  setDirty('0');
+  rt.call('fmsRefresh_', [{ force: true }]);
+  assert.strictEqual(prop('EM_DIRTY'), '0');           // still failing the same way: nothing to rewrite
+  failing.delete(V.id);
+  rt.call('fmsRefresh_', [{ force: true }]);
+  assert.strictEqual(prop('EM_DIRTY'), '1');           // readable again
+});
+
 store.close();
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('\nFMS reader: all ' + n + ' tests passed');

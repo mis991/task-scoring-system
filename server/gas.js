@@ -125,7 +125,7 @@ function createRuntime(opts) {
 
   /** Writes everything changed since the last commit to SQLite in one transaction. */
   function commit() {
-    google.flush(log, id => { try { return ctx.emIsOriginal_(id) || id === ctx.emSourceId_(); } catch (e) { return true; } });
+    google.flush(log, id => { try { return ctx.emIsOriginal_(id) || id === ctx.emSourceId_() || ctx.FMS_SOURCES.some(f => f.id === id); } catch (e) { return true; } });   // originals + the FMS sheets: read only
     const ch = { sheets: [], dropped: [...dropped], props: propsDirty };
     order.forEach((n, pos) => { const s = sheets[n]; if (s.touched) ch.sheets.push({ name: n, pos, full: s.full, rows: s.rows, dirty: s.dirty }); });
     if (!ch.sheets.length && !ch.dropped.length && !Object.keys(ch.props).length) return;
