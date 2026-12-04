@@ -10,10 +10,13 @@
  *     Work Completion     = ROUND(Completed / Assigned × 100 − 100, 2)        (N/A if nothing assigned)
  *     Work Done On Time   = ROUND(On time / Completed × 100 − 100, 2)         (N/A if nothing completed)
  *     System score        = (WC + WOT) / 2                                    (N/A on-time counts as 0)
- *   FMS (80%)        = AVERAGE of the person’s FMS system scores (systems with tasks in the period)
+ *   Checklist score  = the PC Checklist system score
+ *   FMS score        = AVERAGE of the person’s D2C / Hiring / Firing scores (systems with steps in the period)
  *   Delegation (20%) = the Delegation system score
- *   Final = ROUND(FMS × 80% + Delegation × 20%, 2); one missing → the other; location Delegation / AI Automation → Delegation only.
- *   "Number of Tasks Assigned / Completed" = summed over the FMS systems, Completed = done ON TIME; status ✓ / ! / ✗ / No Tasks.
+ *   Final (decided 4 Dec 2026) = Checklist 40% + FMS 40% + Delegation 20%; Checklist + Delegation or FMS + Delegation → 80 / 20;
+ *     Checklist + FMS → 50 / 50; one part → that part; location Delegation / AI Automation → Delegation only.
+ *   Tasks Assigned = Checklist + FMS + Delegation together; Completed = done (on time + delayed); On time · Delayed · Pending;
+ *     status ✓ (all on time) / ! / ✗ (none on time) / No Tasks.
  *   0 = best … −100 = worst.
  *
  * Where the rows come from: PC Checklist (Office, Factory, ALCO) and Delegation = this app's own tabs; D2C / Hiring /
@@ -189,11 +192,25 @@ function emSysScore_(st) { return st.assigned ? (st.wc + (st.wot === 'N/A' ? 0 :
  */
 function emFmsAvg_(loc, stats) {
   if (emNoFms_(loc)) return 'N/A';
-  const sc = EM_FMS_SYS.map(function (k) { return stats[k] ? emSysScore_(stats[k]) : 'N/A'; }).filter(emNum_);
+  const parts = [emClScore_(loc, stats), emFmsOnly_(loc, stats)].filter(emNum_);
+  return parts.length ? parts.reduce(function (s, v) { return s + v; }, 0) / parts.length : 'N/A';
+}
+
+/** Checklist score (not rounded); N/A without a checklist task. */
+function emClScore_(loc, stats) { return emNoFms_(loc) || !stats.cl ? 'N/A' : emSysScore_(stats.cl); }
+
+/** FMS score = average of the D2C / Hiring / Firing scores with a step due (not rounded); none → N/A. */
+function emFmsOnly_(loc, stats) {
+  if (emNoFms_(loc)) return 'N/A';
+  const sc = ['d2c', 'hiring', 'firing'].map(function (k) { return stats[k] ? emSysScore_(stats[k]) : 'N/A'; }).filter(emNum_);
   return sc.length ? sc.reduce(function (s, v) { return s + v; }, 0) / sc.length : 'N/A';
 }
 
-/** Final Score: FMS × 80% + Delegation × 20%; one missing → the other; location Delegation / AI Automation → Delegation only. */
+/**
+ * Final Score (decided 4 Dec 2026): Checklist 40% + FMS 40% + Delegation 20%. fms here = the 80% part = average of the
+ * Checklist score and the FMS score, so: all three → 40 / 40 / 20 · Checklist + Delegation → 80 / 20 · FMS + Delegation → 80 / 20 ·
+ * Checklist + FMS → 50 / 50 · one part → that part. Location Delegation / AI Automation → Delegation only.
+ */
 function emFinal_(fms, del, loc) {
   if (emNoFms_(loc)) return del;
   if (fms === 'N/A' && del === 'N/A') return 'N/A';
@@ -242,6 +259,7 @@ const EM_REASONS = {
   delegation: 'Delegation now has a score (old: not scored)',
   holiday: 'D2C step moved off an app holiday that the old D2C list did not have',
   checklist: 'Factory / ALCO checklist now counted from the app (old: their own sheet)',
+  stopped: 'Checklist task marked red (stopped) in the old Task List: no longer counted',
   doneOnTime: '"Tasks Completed" = done on time for every system (the old D2C column counted every step done)',
   stale: 'The old dashboard had not been updated for this week',
   oldOnly: 'Not in the new EM Score',
@@ -366,6 +384,12 @@ function emCompare_(old, opts) {
   const facts = emCompareFacts_(data.fms, P.from, opts.hol || holidaySet_());
   const staleKey = {};
   (old.stale || []).forEach(function (s) { staleKey[s.key] = true; });
+  const stoppedIn = {};   // people with an item of a red (stopped) checklist task due in the week
+  (data.cl || []).forEach(function (c) {
+    if (c.DeletedReason !== CL_STOPPED_REASON) return;
+    const due = String(c.DueDay || (c.Planned instanceof Date ? ymd_(c.Planned) : ''));
+    if (due >= P.from && due <= P.to) stoppedIn[String(c.EmpID)] = true;
+  });
   const out = [], seen = {};
   const pair = function (x, k) { return (x.systems || []).indexOf(k) < 0 ? ['', ''] : [x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot]; };
   r.rows.forEach(function (x) {
@@ -383,11 +407,11 @@ function emCompare_(old, opts) {
     const dFms = add('FMS (80%)', o.fms, x.fms);
     const dDel = add('Delegation (20%)', o.del, x.delAvg);
     const z = function (v) { return v === 0 ? '' : v; };   // task counts: 0, blank and N/A all mean "no task"
-    const dA = add('Tasks Assigned', z(o.assigned), z(x.assigned));
-    const dC = add('Tasks Completed', z(o.completed), z(x.completed));
+    const dA = add('Tasks Assigned', z(o.assigned), z(x.oldAssigned));   // the old dashboard's meaning: FMS systems only, completed = on time
+    const dC = add('Tasks Completed', z(o.completed), z(x.oldCompleted));
     /** Expected reasons a system of this person can differ (none → unexplained). */
     const why = function (k) {
-      if (k === 'cl') { const src = EM_LOC_SRC[x.location]; return src ? [staleKey[src] ? 'stale' : 'checklist'] : []; }
+      if (k === 'cl') { const src = EM_LOC_SRC[x.location]; return (src ? [staleKey[src] ? 'stale' : 'checklist'] : []).concat(stoppedIn[x.empId] ? ['stopped'] : []); }
       if (staleKey[k]) return ['stale'];
       if (k === 'd2c') return (fx.d2cMonday ? ['d2cFirst'] : []).concat(fx.holidayMoved ? ['holiday'] : []);
       return (k === 'hiring' && fx.sundayHiring) || (k === 'firing' && fx.sundayFiring) ? ['sunday'] : [];
@@ -484,12 +508,12 @@ function emCompute_(key, opts) {
     if (due >= today && !isDone) return;           // due today / later and not done yet → not counted yet
     const x = T(String(empId));
     const n = x[sys]; n.a++;
-    let st = shifted ? 'Week shifted' : 'Not done';
+    let st = shifted ? 'Week shifted' : 'Pending';
     if (isDone) {
       n.c++;
       const onTime = plannedAt ? doneAt.getTime() <= plannedAt.getTime() : doneYmd <= due;
       if (onTime) { n.t++; st = 'On time'; }
-      else st = doneYmd === due ? 'Late (after ' + Utilities.formatDate(plannedAt, APP.TZ, 'HH:mm') + ')' : 'Late (' + (dayNum_(doneYmd) - dayNum_(due)) + 'd)';
+      else st = doneYmd === due ? 'Delayed (after ' + Utilities.formatDate(plannedAt, APP.TZ, 'HH:mm') + ')' : 'Delayed (' + (dayNum_(doneYmd) - dayNum_(due)) + 'd)';
     }
     if (opts.items) x.items.push({ sys: sys, ref: String(ref), task: task, due: due, done: doneYmd, status: st });
   };
@@ -546,8 +570,13 @@ function emCompute_(key, opts) {
     st.cl.src = 'app';
     const fmsSys = noFms ? [] : EM_FMS_SYS.filter(function (k) { return st[k].assigned > 0; });
     const fmsRaw = emFmsAvg_(loc, st);
-    const I = noFms ? '' : fmsSys.reduce(function (s, k) { return s + st[k].assigned; }, 0);
+    const I = noFms ? '' : fmsSys.reduce(function (s, k) { return s + st[k].assigned; }, 0);   // old dashboard's counts (FMS systems, completed = on time): Old vs New only
     const J = noFms ? '' : fmsSys.reduce(function (s, k) { return s + st[k].onTime; }, 0);
+    // Tasks of the person = Checklist + FMS + Delegation together: on time · delayed (done late) · pending (not done)
+    const parts = (noFms ? ['del'] : EM_SYS).filter(function (k) { return st[k].assigned > 0; });
+    const sum = function (f) { return parts.reduce(function (s, k) { return s + st[k][f]; }, 0); };
+    const tA = sum('assigned'), tC = sum('completed'), tT = sum('onTime');
+    const clRaw = emClScore_(loc, st), fmsOnly = emFmsOnly_(loc, st);
     let wc, wot;
     if (noFms) { wc = ''; wot = ''; }                                          // like the original: no checklist columns for Delegation / AI Automation
     else if (st.cl.assigned) { wc = st.cl.wc; wot = st.cl.wc === 'N/A' ? 'N/A' : st.cl.wot; }
@@ -563,7 +592,8 @@ function emCompute_(key, opts) {
     return {
       empId: id, name: name, location: loc || '', inMaster: inMaster, hasPerson: !!byId[id],
       fms: emNum_(fmsRaw) ? emRound_(fmsRaw) : fmsRaw, delAvg: delAvg, final: emFinal_(fmsRaw, delAvg, loc),
-      assigned: I, completed: J, icon: emIcon_(I, J), wc: wc, wot: wot,
+      clScore: emNum_(clRaw) ? emRound_(clRaw) : clRaw, fmsScore: emNum_(fmsOnly) ? emRound_(fmsOnly) : fmsOnly,
+      assigned: tA, completed: tC, onTime: tT, delayed: tC - tT, pending: tA - tC, icon: emIcon_(tA, tT), oldAssigned: I, oldCompleted: J, wc: wc, wot: wot,
       sys: st, fmsSys: fmsSys, systems: systems, cl: st.cl, del: st.del, other: other, raw: n, adj: adj,
       items: opts.items ? x.items.sort(function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : 0; }) : undefined,
     };
@@ -728,9 +758,10 @@ function api_emWriteSheets(token) {
 /* ------------------------------ sheet tabs ------------------------------ */
 
 /** Columns of the EM sheet tabs and of the Excel download (same order). WC = Work Completion, WOT = Work Done On Time. */
-const EM_HEAD = ['EmpID', 'Name', 'Location', 'Final Score', 'FMS (80%)', 'Delegation (20%)', 'Number of Tasks Assigned', 'Number of Tasks Completed', 'Status',
-  'Checklist WC', 'Checklist WOT', 'D2C WC', 'D2C WOT', 'Hiring WC', 'Hiring WOT', 'Firing WC', 'Firing WOT', 'Delegation WC', 'Delegation WOT'];
-const EM_HEAD_SCORE = [3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];   // 0-based columns holding scores (red when negative)
+const EM_HEAD = ['EmpID', 'Name', 'Location', 'Final Score', 'Checklist + FMS (80%)', 'Delegation (20%)', 'Number of Tasks Assigned', 'Number of Tasks Completed', 'Status',
+  'Checklist WC', 'Checklist WOT', 'D2C WC', 'D2C WOT', 'Hiring WC', 'Hiring WOT', 'Firing WC', 'Firing WOT', 'Delegation WC', 'Delegation WOT',
+  'Checklist Score', 'FMS Score', 'On Time', 'Delayed', 'Pending'];   // columns 1–19 keep their place; 20–24 added 4 Dec 2026
+const EM_HEAD_SCORE = [3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];   // 0-based columns holding scores (red when negative)
 
 /** Never write into the original EM Scoring Dashboard (it is read only). */
 function emIsOriginal_(id) { return !!id && (id === EM_SOURCE_DEFAULT_ID || id === emSourceId_()); }
@@ -822,7 +853,7 @@ function emSysCells_(x, k) {
 function emRowValues_(x) {
   let v = [x.empId, x.name, x.location, emCell_(x.final), emCell_(x.fms), emCell_(x.delAvg), emCell_(x.assigned), emCell_(x.completed), x.icon || ''];
   EM_SYS.forEach(function (k) { v = v.concat(emSysCells_(x, k)); });
-  return v;
+  return v.concat([emCell_(x.clScore), emCell_(x.fmsScore), emCell_(x.onTime), emCell_(x.delayed), emCell_(x.pending)]);
 }
 
 function emWriteMain_(ss, name, r, live) {
@@ -830,7 +861,7 @@ function emWriteMain_(ss, name, r, live) {
   const P = r.period, W = EM_HEAD.length;
   const title = 'EM Score — ' + P.title + ' (' + fmtShortY_(P.from) + ' – ' + fmtShortY_(P.to) + ')' + (live ? '  ·  LIVE from ZV Task Hub' : '');
   const src = r.fms && r.fms.failed.length ? '  ·  FMS sheet not read: ' + r.fms.failed.join(' · ') : '';
-  const note = 'Final Score = FMS (average of the person\'s systems) × 80% + Delegation × 20%  ·  Monday–Saturday  ·  0 = best, −100 = worst  ·  Tasks Completed = done on time  ·  late work (after the planned date / time) is not "on time"  ·  purple EmpID = manually corrected (see "EM Corrections")  ·  updated ' + r.generatedAt + src +
+  const note = 'Final Score = Checklist 40% + FMS 40% + Delegation 20% (Checklist or FMS missing → the other 80%)  ·  Monday–Saturday  ·  0 = best, −100 = worst  ·  Tasks = Checklist + FMS + Delegation, Completed = done (on time + delayed)  ·  late work (after the planned date / time) is not "on time"  ·  purple EmpID = manually corrected (see "EM Corrections")  ·  updated ' + r.generatedAt + src +
     (live ? '  ·  do not type here — this sheet is rewritten automatically; make changes in the app' : '');
   sh.getRange(1, 1, 2, 1).setValues([[title], [note]]);
   sh.getRange(4, 1, 1, W).setValues([EM_HEAD]);
@@ -867,7 +898,7 @@ function emWriteMain_(ss, name, r, live) {
     body.setBackgrounds(bg);
     body.setFontColors(fc);
     sh.getRange(5, 4, values.length, 1).setFontWeight('bold');
-    [80, 180, 115, 90, 90, 95, 95, 95, 70, 85, 85, 75, 75, 75, 75, 75, 75, 90, 90].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+    [80, 180, 115, 90, 90, 95, 95, 95, 70, 85, 85, 75, 75, 75, 75, 75, 75, 90, 90, 90, 90, 75, 75, 75].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
   });
 }
 
@@ -876,7 +907,7 @@ function emWriteDetail_(ss, results) {
   const sh = emSheet_(ss, EM_TABS.detail);
   let head = ['Period', 'From', 'To', 'EmpID', 'Name', 'Location'];
   EM_SYS.forEach(function (k) { const n = EM_SYS_NAME[k]; head = head.concat([n + ' Assigned', n + ' Completed', n + ' On Time', n + ' WC', n + ' WOT', n + ' Score']); });
-  head = head.concat(['FMS (80%)', 'Delegation (20%)', 'Final Score', 'Manual corrections']);
+  head = head.concat(['Checklist Score', 'FMS Score', 'Checklist + FMS (80%)', 'Delegation (20%)', 'Final Score', 'Manual corrections']);
   sh.getRange(1, 1, 1, head.length).setValues([head]);
   const values = [];
   EM_PERIODS.forEach(function (k) {
@@ -887,7 +918,7 @@ function emWriteDetail_(ss, results) {
         const s = x.sys[k2], on = (x.systems || []).indexOf(k2) >= 0;
         v = v.concat(on ? [s.assigned, s.completed, s.onTime, emCell_(s.wc), emCell_(s.wc === 'N/A' ? 'N/A' : s.wot), emCell_(s.score)] : ['', '', '', '', '', '']);
       });
-      values.push(v.concat([emCell_(x.fms), emCell_(x.delAvg), emCell_(x.final), (x.adj || []).length || '']));
+      values.push(v.concat([emCell_(x.clScore), emCell_(x.fmsScore), emCell_(x.fms), emCell_(x.delAvg), emCell_(x.final), (x.adj || []).length || '']));
     });
   });
   if (values.length) sh.getRange(2, 1, values.length, head.length).setValues(values);
@@ -924,12 +955,12 @@ function emWriteAbout_(ss) {
     ['Work Completion = ROUND(tasks completed ÷ tasks planned × 100 − 100, 2)'],
     ['Work Done On Time = ROUND(tasks done at / before the planned date AND time ÷ tasks completed × 100 − 100, 2)  (N/A when nothing was done)'],
     ['System score = (Work Completion + Work Done On Time) ÷ 2   (an N/A on-time counts as 0, so nothing done = −50)'],
-    ['FMS (80%) = AVERAGE of the person’s FMS system scores (PC Checklist, D2C, Hiring, Firing — the ones with tasks in that period)'],
+    ['Checklist score = the PC Checklist score · FMS score = AVERAGE of the person’s D2C / Hiring / Firing scores (the ones with steps in that period)'],
     ['Delegation (20%) = the Delegation system score'],
     ['Delegation: a week-shifted task (REVISE) counts as assigned and NOT done in the week it was due; the new date is scored again. Tasks of the old Delegation app marked done count as done on time on their planned date (the old app kept no completion day).'],
-    ['Final Score = FMS × 80% + Delegation × 20%  ·  only one of them → that one  ·  location Delegation / AI Automation → Delegation only'],
-    ['Columns: Final Score · FMS (80%) · Delegation (20%) · tasks · Status · then Work Completion (WC) / Work Done On Time (WOT) of every system. Blank = the system does not apply to that person; N/A = no task in the period. Counts of every system: "EM Score Detail".'],
-    ['Number of Tasks Assigned = tasks planned · Number of Tasks Completed = tasks done ON TIME (summed over the FMS systems)'],
+    ['Final Score = Checklist 40% + FMS 40% + Delegation 20%  ·  Checklist + Delegation or FMS + Delegation → 80% / 20%  ·  Checklist + FMS → 50% / 50%  ·  only one part → that one  ·  location Delegation / AI Automation → Delegation only'],
+    ['Columns: Final Score · Checklist + FMS (80%) · Delegation (20%) · tasks · Status · then Work Completion (WC) / Work Done On Time (WOT) of every system. Blank = the system does not apply to that person; N/A = no task in the period. Counts of every system: "EM Score Detail".'],
+    ['Number of Tasks Assigned = tasks due (Checklist + FMS + Delegation) · Number of Tasks Completed = tasks done · last columns: Checklist Score, FMS Score, On Time, Delayed (done late), Pending (not done)'],
     ['Status: No Tasks · ✓ everything on time · ! some late / not done · ✗ nothing on time'],
     ['0 = best, −100 = worst. N/A = no task in that period.'],
     [''],
