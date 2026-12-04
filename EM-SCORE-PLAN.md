@@ -190,6 +190,9 @@ The step lists are copied exactly from the current scoring sheets, so the same s
 - [x] An "Old vs New" view per person for Last Week. It shows the difference and the reason (one of the expected differences above, or "unexplained"). ✅ (3 Dec 2026)
 - [ ] Run on Mondays 7 Dec and 14 Dec 2026. Every unexplained difference is fixed or explained before retiring the old dashboard.
   - Needs the app to read the old dashboard: the service account (Stage 5) on the server, or the Google (Apps Script) version of the app.
+  - 4 Dec 2026: `node server/tools/em-compare-report.js [YYYY-MM-DD]` runs the check on a copy of the local database and writes `server/data/em-checks/<Monday>.md` / `.json`. Scheduled (desktop app) for Mon 7 and Mon 14 Dec, 15:00.
+    - The old dashboard can be read while still loading (week cells empty, most scores N/A); the script reads again, up to 4 times, 2 minutes apart.
+    - The local checklist / delegation data ends on 3 Dec. A PC Checklist-only difference in a later week is marked "local data missing". D2C, Hiring and Firing are read live.
 
 **As built**
 - **Reading the old dashboard** (`emOldFetch_`, read only): `Dashboard (weekly)` A6:S of the original EM Scoring Dashboard (`EM_SOURCE_ID`; empty = comparison off).
@@ -223,6 +226,26 @@ The step lists are copied exactly from the current scoring sheets, so the same s
 - An FMS sheet that stops (or starts) being readable marks the EM Score for rewriting, so the sheet's note follows.
 - The Old vs New tab reads again when the page was left open into a new week.
 - Tests: `em-test.js` 32 · `fms-test.js` 9 · `server-test.js` 38. Dry run 23–28 Nov unchanged: 51 same, 1 explained, 0 unexplained.
+
+**New score layout (asked 4 Dec 2026, built 4 Dec 2026: engine, live sheet columns 20–24, page table, person popup, Excel, edit preview; tests EM 36 · FMS 9 · server 38 pass)**
+1. Checklist: only tasks that are not red. ✅ (below)
+2. Weights: Checklist 40% + FMS 40% + Delegation 20% when a person has all three. Checklist + Delegation only: 80 / 20. FMS + Delegation only: 80 / 20. (FMS = D2C, Hiring, Firing; the checklist is no longer inside FMS.)
+   - Not decided yet: Checklist + FMS without Delegation, and one part alone (assumed: the parts present share the weight in proportion, so 50 / 50 and 100%).
+3. The person popup shows that period's tasks of all three (Delegation, Checklist, FMS).
+4. Tasks Assigned / Completed per person = Checklist + Delegation + FMS together.
+5. Each task shown as On time, Delayed (done late) or Pending (not done), with counts per person.
+6. A separate score per person for Checklist, FMS and Delegation.
+- Task score unchanged: each part = (Work Completion + Done On Time) ÷ 2, so on time = 0, done late is a bit negative, not done is more negative.
+- A task counts in the week it is due, even when done early (unchanged).
+
+**Checklist: red tasks are not counted (decided 4 Dec 2026)**
+- In the "Task List" tab of the 4 old checklist sheets, a red row is a stopped task: 65 red rows (Office 54, Factory 5, ALCO Office 1, ALCO Factory 5), all still "Sent", so the colour is the only marker.
+- `src/ChecklistStopped.gs` keeps that list (`CL_STOPPED`, read 4 Dec). A red task's rule is set to "Ended" and every item of it, past and future, becomes "Cancelled" ("Stopped task (red in the old checklist Task List)"), so it is out of every list and the EM Score. Restore puts an item back.
+- Matched on sheet + checklist name + task + old frequency code: Mustan's "2009 income tax followup" is red as M but runs on as W; "Gstr1 Reconciliation-Alco Llp" is red on the Office sheet but runs on the ALCO Office sheet.
+- Applied at setup / reload of the old checklist data and by `stopRedChecklistTasks` (`node cli.js run stopRedChecklistTasks`). Local data, 4 Dec: 49 rules found (48 already ended), 1 ended (Gauri, daily update on the No RM Sheet), 893 items cancelled.
+- Effect: Last Week only Gauri (checklist 61 → 55 tasks); This Week Gauri −39.29 → −42.11; Last Month also Novena.
+- Old vs New: a checklist difference of someone with a red item due that week is explained ("stopped").
+- Tests: `em-test.js` 35.
 
 **Delegation rule (decided 4 Dec 2026)**, after reading the old Delegation app ("Delegation Sheet v7", tab Master):
 - The Master tab has no completion day. A week shift (REVISE) closes a row as "Week Shifted" and adds a new row with the later date. There are 2,147 shifts; 2,125 of them are followed by a later row of the same task.

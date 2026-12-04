@@ -49,7 +49,7 @@ function seedPlan_(today) {
       monthDay: t[6] === '' ? '' : (t[6] === 'L' ? 'L' : Number(t[6])), start: t[7], end: '',
       fixed: String(t[8] || '').split(',').filter(Boolean), fixedUntil: t[9] || '',
     };
-    const ended = t[10] === 1;
+    const ended = t[10] === 1 || clIsStopped_(t[12], t[0], t[2], t[3]);   // red in the old Task List = stopped (ChecklistStopped.gs)
     let check = '';
     if (/^E/i.test(t[3])) check = 'old frequency "' + t[3] + '" → ' + describeRule_(rule);
     return { idx: i, emp: emp, task: clean(t[2]), dept: clean(t[1]) || emp.Department, code: t[3], rule: rule, ended: ended, active: emp.Active && !ended, check: check,
@@ -113,6 +113,7 @@ function seedAll_() {
 
   // real history (old Task IDs kept)
   const hist = seedChecklistHistory_(p, today, now);
+  stopRedChecklist_();   // items of red (stopped) tasks → Cancelled
 
   // Delegation: the real tasks of the old Delegation app (never copies of checklist tasks)
   const delRows = oldDelegationRows_(p.employees);
@@ -213,6 +214,7 @@ function reloadChecklistFromOldSystem() {
     appendRows_(SHEET.SCH, schRows);
     PropertiesService.getScriptProperties().setProperty('CL_SEQ', '0');
     const hist = seedChecklistHistory_(p, today, now);
+    stopRedChecklist_();   // items of red (stopped) tasks → Cancelled
     const created = syncChecklist_(null);
     created.forEach(function (c) { if (c.DueDay === today) { const row = findRow_(SHEET.CL, c['Task ID']); if (row) updateObj_(SHEET.CL, row, { ReminderSentAt: now }); } });
     PropertiesService.getScriptProperties().setProperty('EM_DIRTY', '1');

@@ -81,8 +81,8 @@ t('Last Week: done after Saturday = not completed; inside the week but late = co
   assert.deepStrictEqual(cnt(x.sys.cl), [4, 2, 1]);
   // WC = 2/4 → −50 · WOT = 1/2 → −50 · checklist score −50 = FMS = final (no delegation)
   assert.deepStrictEqual([x.sys.cl.wc, x.sys.cl.wot, x.fms, x.delAvg, x.final], [-50, -50, -50, 'N/A', -50]);
-  assert.deepStrictEqual([x.assigned, x.completed, x.icon], [4, 1, '!']);
-  assert.deepStrictEqual(x.items.map(i => i.status), ['Not done', 'On time', 'Late (1d)', 'Not done']);
+  assert.deepStrictEqual([x.assigned, x.completed, x.onTime, x.delayed, x.pending, x.icon], [4, 2, 1, 1, 2, '!']);
+  assert.deepStrictEqual(x.items.map(i => i.status), ['Pending', 'On time', 'Delayed (1d)', 'Pending']);
 });
 
 t('on time = at or before the planned date AND time (checklist 23:30, FMS step as planned)', () => {
@@ -93,7 +93,7 @@ t('on time = at or before the planned date AND time (checklist 23:30, FMS step a
   assert.deepStrictEqual(cnt(r.row('ID-2').sys.cl), [2, 2, 1]);
   const v = r.row('ID-25');
   assert.deepStrictEqual(cnt(v.sys.d2c), [2, 2, 1]);
-  assert.strictEqual(v.items[1].status, 'Late (after 19:00)');
+  assert.strictEqual(v.items[1].status, 'Delayed (after 19:00)');
   assert.strictEqual(v.items[0].ref.slice(0, 2), 'R-');
   // D2C person: Work Completion / On Time columns follow D2C (wc '' → page shows other.d2c), FMS = D2C score
   assert.deepStrictEqual([v.wc, v.other.d2c.wc, v.other.d2c.wot, v.fms, v.final], ['', 0, -50, -25, -25]);
@@ -106,18 +106,35 @@ t('live periods: due today counts once done; due earlier and not done counts as 
   assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [2, 1, 1]);
 });
 
-t('FMS = AVERAGE of the person’s systems; Final = FMS × 80% + Delegation × 20%', () => {
+t('Final = Checklist 40% + FMS 40% + Delegation 20% (decided 4 Dec 2026)', () => {
   const r = run('last', {
     cl: [cl('ID-9', '2026-11-23', '2026-11-23 10:00'), cl('ID-9', '2026-11-24', '2026-11-24 10:00')],                      // checklist 0
     fms: [fms('hiring', 'ID-9', '2026-11-25 19:00', '2026-11-25 12:00'), fms('hiring', 'ID-9', '2026-11-26 19:00', '')],    // hiring WC −50, WOT 0 → −25
     del: [del('ID-9', '2026-11-25', '2026-11-26 10:00')],                                                                  // delegation WC 0, WOT −100 → −50
   });
   const x = r.row('ID-9');
-  // FMS = (0 + −25) / 2 = −12.5 (the old sum ÷ 2 would give −25) · Final = −12.5 × 0.8 + −50 × 0.2 = −20
-  assert.deepStrictEqual([x.fms, x.delAvg, x.final], [-12.5, -50, -20]);
+  // Checklist 0 × 40% + FMS (Hiring) −25 × 40% + Delegation −50 × 20% = −20
+  assert.deepStrictEqual([x.clScore, x.fmsScore, x.fms, x.delAvg, x.final], [0, -25, -12.5, -50, -20]);
   assert.deepStrictEqual(x.fmsSys, ['cl', 'hiring']);                          // Firing had no step → left out of the average
-  assert.deepStrictEqual([x.assigned, x.completed, x.icon], [4, 3, '!']);       // FMS systems only, completed = on time
+  // tasks = Checklist 2 + Hiring 2 + Delegation 1; done 4 (on time 3, delayed 1); pending 1. Old vs New keeps the old counts (FMS only, on time).
+  assert.deepStrictEqual([x.assigned, x.completed, x.onTime, x.delayed, x.pending, x.icon, x.oldAssigned, x.oldCompleted], [5, 4, 3, 1, 1, '!', 4, 3]);
   assert.deepStrictEqual(x.sys.firing.score, 'N/A');
+});
+
+t('FMS = average of D2C / Hiring / Firing, then 40% next to the Checklist 40% (not an average over all four)', () => {
+  const r = run('last', {
+    cl: [cl('ID-9', '2026-11-23', '2026-11-23 10:00')],                                                                 // checklist 0
+    fms: [fms('hiring', 'ID-9', '2026-11-25 19:00', '')],                                                               // hiring −50
+    del: [del('ID-9', '2026-11-25', '')],                                                                               // delegation −50
+  });
+  r.row('ID-9');
+  const y = run('last', { cl: [cl('ID-9', '2026-11-23', '2026-11-23 10:00')], fms: [fms('hiring', 'ID-9', '2026-11-25 19:00', ''), fms('firing', 'ID-9', '2026-11-25 19:00', '2026-11-25 10:00')], del: [del('ID-9', '2026-11-25', '')] }).row('ID-9');
+  // FMS = (−50 + 0) / 2 = −25 · Final = 0 × 0.4 + −25 × 0.4 + −50 × 0.2 = −20 (an average over all four would give −16.67 × 0.8 − 10 = −23.33)
+  assert.deepStrictEqual([y.clScore, y.fmsScore, y.fms, y.final], [0, -25, -12.5, -20]);
+  // Checklist + Delegation only → 80 / 20; FMS + Delegation only → 80 / 20; Checklist + FMS only → 50 / 50
+  assert.strictEqual(run('last', { cl: [cl('ID-2', '2026-11-24', '')], del: [del('ID-2', '2026-11-24', '2026-11-24 10:00')] }).row('ID-2').final, -40);
+  assert.strictEqual(run('last', { fms: [fms('d2c', 'ID-25', '2026-11-24 19:00', '')], del: [del('ID-25', '2026-11-24', '2026-11-24 10:00')] }).row('ID-25').final, -40);
+  assert.strictEqual(run('last', { cl: [cl('ID-9', '2026-11-24', '')], fms: [fms('hiring', 'ID-9', '2026-11-24 19:00', '2026-11-24 10:00')] }).row('ID-9').final, -25);
 });
 
 t('rounding happens once: average of unrounded system scores', () => {
@@ -136,9 +153,9 @@ t('only one part → that part; Delegation / AI Automation locations → Delegat
     cl: [cl('ID-43', '2026-11-24', '2026-11-24 10:00')],   // checklist of a "Delegation" person: ignored
   });
   const a = r.row('ID-1');                                 // Office, no checklist task: Delegation only → 0
-  assert.deepStrictEqual([a.fms, a.delAvg, a.final, a.assigned, a.icon], ['N/A', 0, 0, 0, 'No Tasks']);
+  assert.deepStrictEqual([a.fms, a.delAvg, a.final, a.assigned, a.icon], ['N/A', 0, 0, 1, '✓']);
   const b = r.row('ID-43');                                // Delegation location: WC −100 → −50
-  assert.deepStrictEqual([b.fms, b.delAvg, b.final, b.assigned, b.wc], ['N/A', -50, -50, '', '']);
+  assert.deepStrictEqual([b.fms, b.delAvg, b.final, b.assigned, b.pending, b.wc], ['N/A', -50, -50, 1, 1, '']);   // its tasks = Delegation only
   const c = r.row('ID-5');
   assert.deepStrictEqual([c.fms, c.delAvg, c.final], ['N/A', 'N/A', 'N/A']);
 });
@@ -152,7 +169,7 @@ t('Delegation rows: a week shift counts as not done in the week it was due; canc
   const x = del('ID-1', '2026-11-24', '');
   const r = run('last', { del: [Object.assign({}, x, { Status: 'Cancelled' }), Object.assign({}, x, { Status: 'Week Shifted' }), Object.assign({}, x, { CreatedBy: 'Initial data' }), x] }, { items: true });
   assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [2, 0, 0]);
-  assert.deepStrictEqual(r.row('ID-1').items.map(i => i.status).sort(), ['Not done', 'Week shifted']);
+  assert.deepStrictEqual(r.row('ID-1').items.map(i => i.status).sort(), ['Pending', 'Week shifted']);
 });
 
 t('Delegation: shifted before its due date → counted once the due date has passed; the new row is scored on its own date', () => {
@@ -204,14 +221,14 @@ t('systems that apply to each person (blank columns for the others)', () => {
   assert.deepStrictEqual(r.row('ID-43').systems, ['del']);                            // Delegation location
 });
 
-t('sheet row: 19 columns, scores, status, WC / WOT per system', () => {
+t('sheet row: 24 columns (1–19 as before), scores, status, WC / WOT per system, Checklist / FMS score, on time / delayed / pending', () => {
   const data = { fms: [fms('d2c', 'ID-25', '2026-11-24 19:00', '2026-11-24 10:00'), fms('d2c', 'ID-25', '2026-11-25 19:00', '')], del: [del('ID-25', '2026-11-24', '2026-11-24 09:00')] };
   const x = C.emCompute_('last', { today: TODAY, data: Object.assign({ cl: [], adj: [], emps: [] }, data) }).rows.find(y => y.empId === 'ID-25');
   const v = plain(C.emRowValues_(x)), head = plain(rt.evalJs('EM_HEAD'));
-  assert.strictEqual(head.length, 19);
-  assert.strictEqual(v.length, 19);
-  // D2C WC −50, WOT 0 → FMS −25 · Delegation 0 · Final −25 × 0.8 + 0 = −20 · 2 assigned, 1 on time → "!"
-  assert.deepStrictEqual(v.slice(3), [-20, -25, 0, 2, 1, '!', '', '', -50, 0, '', '', '', '', 0, 0]);
+  assert.strictEqual(head.length, 24);
+  assert.strictEqual(v.length, 24);
+  // D2C WC −50, WOT 0 → FMS −25 · Delegation 0 · Final −25 × 0.8 + 0 = −20 · tasks D2C 2 + Delegation 1 = 3, done 2 (both on time), 1 pending → "!"
+  assert.deepStrictEqual(v.slice(3), [-20, -25, 0, 3, 2, '!', '', '', -50, 0, '', '', '', '', 0, 0, 'N/A', -25, 2, 0, 1]);
 });
 
 t('sheet tabs: one per period (Last Month included) + detail, written into the database; live sheet off', () => {
@@ -221,7 +238,7 @@ t('sheet tabs: one per period (Last Month included) + detail, written into the d
   const names = rt.sheetNames();
   ['EM Score (Last Week)', 'EM Score (This Week)', 'EM Score (This Month)', 'EM Score (Last Month)', 'EM Score Detail', 'EM Corrections'].forEach(n => assert.ok(names.includes(n), n));
   const sh = rt.ctx.SpreadsheetApp.getActive().getSheetByName('EM Score (Last Month)');
-  assert.deepStrictEqual(plain(sh.getRange(4, 1, 1, 19).getValues()[0]), plain(rt.evalJs('EM_HEAD')));
+  assert.deepStrictEqual(plain(sh.getRange(4, 1, 1, 24).getValues()[0]), plain(rt.evalJs('EM_HEAD')));
   assert.match(String(sh.getRange(1, 1).getValues()[0][0]), /Last Month \(01 Nov 2026 – 30 Nov 2026\)/);
   const det = rt.ctx.SpreadsheetApp.getActive().getSheetByName('EM Score Detail');
   assert.strictEqual(det.getRange(1, 1, 1, 40).getValues()[0][6], 'PC Checklist Assigned');
@@ -239,7 +256,7 @@ t('correction of a D2C count through the API (Last Month), refused for a Delegat
 /* ---------- Stage 4: Old vs New (the original EM Scoring Dashboard is faked; every reason has a case) ---------- */
 const pr = (x, k) => x.systems.includes(k) ? [x.sys[k].wc, x.sys[k].wot] : ['N/A', 'N/A'];
 /** the old dashboard's row for a person, made from the app's own row (= "same"), then changed by each test */
-const oldOf = x => ({ name: x.name, location: x.location, fms: x.fms, del: x.delAvg, final: x.final, assigned: x.assigned, completed: x.completed, icon: x.icon,
+const oldOf = x => ({ name: x.name, location: x.location, fms: x.fms, del: x.delAvg, final: x.final, assigned: x.oldAssigned, completed: x.oldCompleted, icon: x.icon,
   cl: pr(x, 'cl'), d2c: pr(x, 'd2c'), hiring: pr(x, 'hiring'), firing: pr(x, 'firing') });
 const cmp = (data, change, extra) => {
   extra = extra || {};
@@ -420,6 +437,29 @@ t('corrections: Factory / ALCO checklist corrections made with the old method ar
     " { AdjID: 'Anew', EmpID: 'ID-28', Name: 'x', Sys: 'cl', Date: '2026-11-24', dAssigned: 1, dCompleted: 0, dOnTime: 0, Reason: 'new', CreatedAt: new Date(" + (since + 1000) + "), CreatedBy: 'App', Status: 'Active' }])");
   const list = plain(rt.call('emAdjustments_', []));
   assert.deepStrictEqual(['Aold', 'Anew'].map(id => list.find(a => a.id === id).oldBase), [true, false]);
+});
+
+t('checklist: tasks marked red in the old Task List are stopped (rule Ended, every item Cancelled), matched with sheet + frequency', () => {
+  rt.evalJs('ensureSchema_()');
+  const sch = (sid, name, task, code, active) => ({ ScheduleID: sid, EmpID: 'ID-x', Name: name, Task: task, Freq: code, Active: active, Notes: 'Loaded once from the old checklist (code ' + code + ')' });
+  rt.evalJs('appendRows_(SHEET.SCH, ' + JSON.stringify([
+    sch('SR1', 'Gauri', 'daily update on the No RM Sheet', 'D', true),                                  // red, still running
+    sch('SR2', 'Mustan', '2009 income tax followup', 'W', true),                                         // red only as "M": the "W" one runs on
+    sch('SR3', 'Sahadev Sharma', 'Monthly expense of company vechile sheet (factory task)', 'M', true),  // red only on the ALCO Factory sheet
+    sch('SR4', 'Vijay Patil', 'Monthly expense of company vechile sheet (factory task)', 'M', 'Ended'),   // red on the ALCO Factory sheet
+  ]) + ')');
+  const item = (tid, sid, status) => ({ 'Task ID': tid, ScheduleID: sid, EmpID: 'ID-x', Task: 'x', Status: status, DueDay: '2026-11-24' });
+  rt.evalJs('appendRows_(SHEET.CL, ' + JSON.stringify([item('9001', 'SR1', 'Completed'), item('9002', 'SR1', 'Pending'), item('9003', 'SR2', 'Completed'),
+    item('F-9004', 'SR3', 'Completed'), item('AF-9005', 'SR4', 'Not Done'), item('AF-9006', 'SR4', 'Cancelled')]) + ')');
+  const r = plain(rt.call('stopRedChecklist_', []));
+  assert.deepStrictEqual([r.rulesFound, r.rulesEnded, r.itemsCancelled], [2, 1, 3]);
+  const st = plain(rt.evalJs("JSON.stringify(readAll_(SHEET.CL).filter(function (c) { return /^(AF-)?900/.test(String(c['Task ID'])) || /^F-900/.test(String(c['Task ID'])); }).map(function (c) { return [String(c['Task ID']), c.Status, c.PrevStatus || '', c.DeletedReason ? 1 : 0]; }))"));
+  assert.deepStrictEqual(JSON.parse(st), [['9001', 'Cancelled', 'Completed', 1], ['9002', 'Cancelled', 'Pending', 1], ['9003', 'Completed', '', 0],
+    ['F-9004', 'Completed', '', 0], ['AF-9005', 'Cancelled', 'Not Done', 1], ['AF-9006', 'Cancelled', '', 0]]);
+  assert.strictEqual(rt.evalJs("String(readAll_(SHEET.SCH).filter(function (s) { return s.ScheduleID === 'SR1'; })[0].Active)"), 'Ended');
+  assert.deepStrictEqual(plain(rt.call('stopRedChecklist_', [])).itemsCancelled, 0);   // running it again changes nothing
+  // the seed marks a red task as ended from the start
+  assert.deepStrictEqual([C.clIsStopped_('', 'Gauri', 'daily update on the No RM Sheet', 'D'), C.clIsStopped_('', 'Mustan', '2009 income tax followup', 'W')], [true, false]);
 });
 
 store.close();
