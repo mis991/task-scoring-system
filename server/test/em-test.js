@@ -30,7 +30,7 @@ const del = (empId, planned, done) => ({ TaskID: 'T' + (++id), EmpID: empId, Tas
 const fms = (sys, empId, planned, done) => ({ Sys: sys, EmpID: empId, Ref: 'R-' + (++id), Step: sys + ' step', Planned: planned ? D(planned) : '', Actual: done ? D(done) : '' });
 const run = (key, data, extra) => {
   const d = Object.assign({ cl: [], del: [], fms: [], adj: [], emps: [] }, data);
-  const r = C.emCompute_(key, Object.assign({ today: TODAY, data: d, delFrom: '', items: true }, extra || {}));
+  const r = C.emCompute_(key, Object.assign({ today: TODAY, data: d, items: true }, extra || {}));
   return { period: plain(r.period), row: e => plain(r.rows.find(x => x.empId === e)) };
 };
 const cnt = s => [s.assigned, s.completed, s.onTime];
@@ -148,10 +148,34 @@ t('FMS steps whose planned date could not be read are not scored', () => {
   assert.deepStrictEqual(cnt(r.row('ID-26').sys.d2c), [1, 1, 1]);
 });
 
-t('Delegation rows: cancelled / week-shifted / initial-data copies are not counted', () => {
+t('Delegation rows: a week shift counts as not done in the week it was due; cancelled / initial-data copies are not counted', () => {
   const x = del('ID-1', '2026-11-24', '');
-  const r = run('last', { del: [Object.assign({}, x, { Status: 'Cancelled' }), Object.assign({}, x, { Status: 'Week Shifted' }), Object.assign({}, x, { CreatedBy: 'Initial data' }), x] });
-  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [1, 0, 0]);
+  const r = run('last', { del: [Object.assign({}, x, { Status: 'Cancelled' }), Object.assign({}, x, { Status: 'Week Shifted' }), Object.assign({}, x, { CreatedBy: 'Initial data' }), x] }, { items: true });
+  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [2, 0, 0]);
+  assert.deepStrictEqual(r.row('ID-1').items.map(i => i.status).sort(), ['Not done', 'Week shifted']);
+});
+
+t('Delegation: shifted before its due date → counted once the due date has passed; the new row is scored on its own date', () => {
+  // This Week (today Thu 3 Dec): shifted from Fri 4 Dec (not due yet) and from Tue 1 Dec (missed) → new row Wed 2 Dec done on time
+  const r = run('week', { del: [Object.assign(del('ID-1', '2026-12-04', ''), { Status: 'Week Shifted' }), Object.assign(del('ID-1', '2026-12-01', ''), { Status: 'Week Shifted' }),
+    del('ID-1', '2026-12-02', '2026-12-02 10:00')] });
+  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [2, 1, 1]);
+  assert.strictEqual(r.row('ID-1').delAvg, -25);   // WC −50, WOT 0
+});
+
+t('Delegation: old-app tasks count — done = on time on the planned date; done later in this app = its real date', () => {
+  const old = o => Object.assign(o, { CreatedBy: 'Old system' });
+  const r = run('last', { del: [
+    old(Object.assign(del('ID-1', '2026-11-24', ''), { Status: 'Completed' })),     // done in the old app, no day → on time
+    old(Object.assign(del('ID-1', '2026-11-25', ''), { Status: 'Week Shifted' })),  // shifted → not done
+    old(del('ID-1', '2026-11-26', '2026-11-27 10:00')),                            // marked done here, a day late
+    old(del('ID-1', '2026-11-27', '')),                                            // still pending → not done
+    old(Object.assign(del('ID-1', '2026-12-05', ''), { Status: 'Completed' })),     // planned after Last Week → not in it
+  ] });
+  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [4, 2, 1]);
+  // a Completed row of THIS app without a completion date stays out (it cannot be scored)
+  const n = run('last', { del: [Object.assign(del('ID-1', '2026-11-24', ''), { Status: 'Completed' })] });
+  assert.deepStrictEqual(cnt(n.row('ID-1').sys.del), [0, 0, 0]);
 });
 
 t('manual corrections: per system, only in periods that contain the date', () => {
@@ -182,7 +206,7 @@ t('systems that apply to each person (blank columns for the others)', () => {
 
 t('sheet row: 19 columns, scores, status, WC / WOT per system', () => {
   const data = { fms: [fms('d2c', 'ID-25', '2026-11-24 19:00', '2026-11-24 10:00'), fms('d2c', 'ID-25', '2026-11-25 19:00', '')], del: [del('ID-25', '2026-11-24', '2026-11-24 09:00')] };
-  const x = C.emCompute_('last', { today: TODAY, data: Object.assign({ cl: [], adj: [], emps: [] }, data), delFrom: '' }).rows.find(y => y.empId === 'ID-25');
+  const x = C.emCompute_('last', { today: TODAY, data: Object.assign({ cl: [], adj: [], emps: [] }, data) }).rows.find(y => y.empId === 'ID-25');
   const v = plain(C.emRowValues_(x)), head = plain(rt.evalJs('EM_HEAD'));
   assert.strictEqual(head.length, 19);
   assert.strictEqual(v.length, 19);
@@ -341,7 +365,61 @@ t('Old vs New: reading the original (week cells, values), keeping the copy, fail
     assert.ok(!none.rows && /No permission/.test(none.error));
     rt.evalJs("PropertiesService.getScriptProperties().setProperty('EM_SOURCE_ID', '')");
     assert.deepStrictEqual(plain(rt.call('api_emCompare', ['', false])), { off: true });
+    // the copy cannot be kept (Apps Script: value too large) → the comparison is still shown, without a false "read failed"
+    rt.evalJs("PropertiesService.getScriptProperties().deleteProperty('EM_SOURCE_ID')");
+    fail = '';
+    const P = rt.evalJs('PropertiesService.getScriptProperties()'), set = P.setProperty;
+    P.setProperty = function (k, v) { if (k === 'EM_OLD') throw new Error('Argument too large: value'); return set.call(this, k, v); };
+    try {
+      const big = plain(rt.call('api_emCompare', ['', true]));
+      assert.strictEqual(big.error, '');
+      assert.ok(big.rows.length > 0);
+    } finally { P.setProperty = set; }
   } finally { google.openById = real; }
+});
+
+t('Old vs New: the kept copy is packed small (Apps Script: 9 KB per value) and reads back the same', () => {
+  const rows = {};
+  for (let i = 1; i <= 60; i++) rows['ID-' + i] = { name: 'A rather long employee name ' + i, location: 'Alco - Factory', fms: -45.28, del: 'N/A', final: -45.28, assigned: 31, completed: 9, icon: '!',
+    cl: [-54.84, -35.71], d2c: ['N/A', 'N/A'], hiring: ['', ''], firing: ['N/A', 'N/A'] };
+  const o = { from: '2026-11-23', at: '03/12/2026 10:00', stale: [{ key: 'factory', name: 'Factory Checklist', week: '2026-11-16' }], rows };
+  const txt = C.emOldPack_(o);
+  assert.ok(txt.length < 9000, 'packed ' + txt.length + ' bytes');
+  assert.deepStrictEqual(plain(C.emOldUnpack_(txt)), o);
+  assert.strictEqual(C.emOldUnpack_('{"from":"2026-11-23","rows":{}}'), null);   // a copy in the earlier format is read again
+});
+
+t('Old vs New: a D2C step moved over several holidays, or by a holiday only the old list has', () => {
+  // app holiday Mon 23 Nov (not in the old list): Sun 22 → app Tue 24, old sheet Mon 23; done Tue 12:00 = on time only in the app
+  const c = cmp({ fms: [step('d2c', 'ID-27', 2, '2026-11-22 19:00', '2026-11-24 19:00', '2026-11-24 12:00')] },
+    o => Object.assign(o['ID-27'], { d2c: [0, -100], fms: -50, final: -50 }), { hol: { '2026-11-23': 'Test holiday' } });
+  assert.deepStrictEqual(why(c.row('ID-27')), ['explained', ['holiday'], []]);
+  // 10 Nov is in the old list only: the old sheet moved it to 11 Nov, the app kept 10 Nov
+  const f = plain(C.emCompareFacts_([Object.assign(step('d2c', 'ID-25', 2, '2026-11-10 19:00', '2026-11-10 19:00', ''), {})], '2026-11-09', {}));
+  assert.strictEqual(f['ID-25'].holidayMoved, 1);
+});
+
+t('corrections: one dated on the Sunday of Last Week still counts there', () => {
+  const r = run('last', { adj: [{ empId: 'ID-2', sys: 'cl', date: '2026-11-29', dA: 1, dC: 1, dT: 1 }] });
+  assert.deepStrictEqual(cnt(r.row('ID-2').sys.cl), [1, 1, 1]);
+});
+
+t('corrections: Factory / ALCO checklist corrections made with the old method are listed, not applied', () => {
+  const data = { cl: [cl('ID-28', '2026-11-24', '2026-11-24 10:00'), cl('ID-2', '2026-11-24', '2026-11-24 10:00')],
+    adj: [{ empId: 'ID-28', sys: 'cl', date: '2026-11-24', dA: 5, dC: 0, dT: 0, oldBase: true }, { empId: 'ID-2', sys: 'cl', date: '2026-11-24', dA: 1, dC: 0, dT: 0, oldBase: true },
+      { empId: 'ID-28', sys: 'del', date: '2026-11-24', dA: 1, dC: 1, dT: 1, oldBase: false }, { empId: 'ID-2', sys: 'del', date: '2026-11-24', dA: 3, dC: 0, dT: 0, oldBase: true }] };
+  const r = run('last', data), f = r.row('ID-28'), o = r.row('ID-2');
+  assert.deepStrictEqual(cnt(f.sys.cl), [1, 1, 1]);                                  // Factory: not applied
+  assert.deepStrictEqual([!!f.adj[0].notApplied, cnt(f.sys.del)], [true, [1, 1, 1]]);  // still listed; other corrections apply
+  assert.deepStrictEqual(cnt(o.sys.cl), [2, 1, 1]);                                  // Office checklist was always the app's: applied
+  assert.deepStrictEqual(cnt(o.sys.del), [0, 0, 0]);                                 // Delegation corrections made before: not applied (shifts / old tasks now counted)
+  assert.match(o.adj.find(a => a.sys === 'del').notApplied, /week shifts/);
+  // which corrections are "old method": created before the app first scored with the new method
+  const since = rt.call('emMethodSince_', []);
+  rt.evalJs("appendRows_(SHEET.ADJ, [{ AdjID: 'Aold', EmpID: 'ID-28', Name: 'x', Sys: 'cl', Date: '2026-11-24', dAssigned: 1, dCompleted: 0, dOnTime: 0, Reason: 'old', CreatedAt: new Date(" + (since - 86400000) + "), CreatedBy: 'App', Status: 'Active' }," +
+    " { AdjID: 'Anew', EmpID: 'ID-28', Name: 'x', Sys: 'cl', Date: '2026-11-24', dAssigned: 1, dCompleted: 0, dOnTime: 0, Reason: 'new', CreatedAt: new Date(" + (since + 1000) + "), CreatedBy: 'App', Status: 'Active' }])");
+  const list = plain(rt.call('emAdjustments_', []));
+  assert.deepStrictEqual(['Aold', 'Anew'].map(id => list.find(a => a.id === id).oldBase), [true, false]);
 });
 
 store.close();

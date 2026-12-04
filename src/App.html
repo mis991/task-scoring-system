@@ -507,7 +507,7 @@ function openReviseModal(id) {
       <div class="field"><label>New planned date *</label><input type="date" class="inp" id="revDate" min="${today}" value="${addD(t.planned < today ? today : t.planned, 7)}">
         <div class="quick" id="revQuick">${[['Tomorrow', 1], ['+3 days', 3], ['+1 week', 7], ['+2 weeks', 14]].map(([l, n]) => `<button type="button" data-n="${n}">${l}</button>`).join('')}</div></div>
       <div class="field"><label>Reason (optional — shown to the doer)</label><input class="inp" id="revReason"></div>
-      <div class="muted" style="font-size:13px">This entry is kept as <b>Week Shifted</b> and a new pending entry is created with the new date. The doer gets an email.</div>
+      <div class="muted" style="font-size:13px">This entry is kept as <b>Week Shifted</b> and a new pending entry is created with the new date. The doer gets an email. In the EM Score the shift counts as <b>not done</b> in the week it was due.</div>
     </div>
     <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="revGo">${ic('rev', 'sm')} Revise</button></div>`);
   $('#revQuick', ov).addEventListener('click', e => { const b = e.target.closest('[data-n]'); if (b) $('#revDate').value = addD(today, +b.dataset.n); });
@@ -1227,7 +1227,7 @@ function emWorkbook(r) {
   r.rows.forEach(z => (z.items || []).forEach(i => tasks.rows.push([z.empId, z.name, EM_SYS_LABEL[i.sys] || i.sys, i.ref, i.task, i.due ? dmy(i.due) : '', i.done ? dmy(i.done) : '', i.status])));
   if (tasks.rows.length === 1) tasks.rows.push(['No task was due in this period.']);
   const adj = { name: 'Corrections', rows: [['Date', 'EmpID', 'Name', 'System', 'Assigned +/−', 'Completed +/−', 'On time +/−', 'Reason', 'Changed at', 'By']], styles: [1], widths: [12, 9, 24, 18, 12, 13, 12, 50, 18, 10], freeze: 1 };
-  r.rows.forEach(z => (z.adj || []).forEach(a => adj.rows.push([dmy(a.date), z.empId, z.name, EM_SYS_LABEL[a.sys] || a.sys, a.dA, a.dC, a.dT, a.reason, a.at, a.by])));
+  r.rows.forEach(z => (z.adj || []).forEach(a => adj.rows.push([dmy(a.date), z.empId, z.name, EM_SYS_LABEL[a.sys] || a.sys, a.dA, a.dC, a.dT, a.reason + (a.notApplied ? '  [' + a.notApplied + ']' : ''), a.at, a.by])));
   if (adj.rows.length === 1) adj.rows.push(['No manual corrections in this period.']);
   return { blob: XL.book([sum, det, tasks, adj]), file: ('ZV EM Score - ' + P.title + ' (' + P.from + ' to ' + P.to + ').xlsx').replace(/[\\\/:*?"<>|]/g, '-') };
 }
@@ -1286,6 +1286,8 @@ VIEWS['em/compare'] = el => {
     const q = $('#cmpQ'); if (q && S.f.cmpQ) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   };
   if (!S.f.cmpOnly) S.f.cmpOnly = 'diff';
+  const mon = addD(TODAY(), 1 - (new Date(TODAY() + 'T12:00:00Z').getUTCDay() || 7) - 7);   // Monday of Last Week
+  if (S.emCmp && S.emCmp.period && S.emCmp.period.from !== mon) S.emCmp = null;   // page left open into a new week
   draw();
   if (!S.emCmp) api('api_emCompare', false).then(r => { S.emCmp = r; if (S.route === 'em/compare') draw(); }).catch(e => { el.innerHTML = `<div class="card"><div class="boot" style="min-height:200px"><div>${esc(e.message)}</div></div></div>`; });
 };
@@ -1305,13 +1307,13 @@ function openEmDetail(id) {
   if (!x) return;
   const sysRow = (l, sub, s, wc, wot) => `<tr><td><b>${l}</b><div class="sub">${sub}</div></td><td class="num">${s ? s.assigned : '—'}</td><td class="num">${s ? s.completed : '—'}</td><td class="num">${s ? s.onTime : '—'}</td><td>${scChip(wc)}</td><td>${scChip(wot)}</td></tr>`;
   const bad = (x.items || []).filter(i => i.status !== 'On time'), good = (x.items || []).filter(i => i.status === 'On time');
-  const itemRows = list => list.map(i => `<tr><td>${i.sys === 'cl' ? '<span class="st" style="background:#FFF3E0;color:#E65100">Checklist</span>' : i.sys === 'del' ? '<span class="st acc">Delegation</span>' : `<span class="st" style="background:#E0F2F1;color:#00695C">${esc(EM_SYS_LABEL[i.sys] || i.sys)}</span>`}</td><td><div class="task">${esc(i.task)}</div>${i.sys !== 'cl' && i.sys !== 'del' && i.ref ? `<div class="sub">${esc(i.ref)}</div>` : ''}</td><td class="num">${dmy(i.due)}</td><td class="num">${i.done ? dmy(i.done) : '—'}</td><td>${i.status === 'On time' ? '<span class="st green">On time</span>' : /^Late/.test(i.status) ? `<span class="st amber">${esc(i.status)}</span>` : '<span class="st red">Not done</span>'}</td></tr>`).join('');
+  const itemRows = list => list.map(i => `<tr><td>${i.sys === 'cl' ? '<span class="st" style="background:#FFF3E0;color:#E65100">Checklist</span>' : i.sys === 'del' ? '<span class="st acc">Delegation</span>' : `<span class="st" style="background:#E0F2F1;color:#00695C">${esc(EM_SYS_LABEL[i.sys] || i.sys)}</span>`}</td><td><div class="task">${esc(i.task)}</div>${i.sys !== 'cl' && i.sys !== 'del' && i.ref ? `<div class="sub">${esc(i.ref)}</div>` : ''}</td><td class="num">${dmy(i.due)}</td><td class="num">${i.done ? dmy(i.done) : '—'}</td><td>${i.status === 'On time' ? '<span class="st green">On time</span>' : /^Late/.test(i.status) ? `<span class="st amber">${esc(i.status)}</span>` : i.status === 'Week shifted' ? '<span class="st violet">Week shifted</span>' : '<span class="st red">Not done</span>'}</td></tr>`).join('');
   const th = '<thead><tr><th>System</th><th>Task</th><th>Due</th><th>Done</th><th>Result</th></tr></thead>';
   modal(mHead(esc(x.name), `${esc(x.empId)} · ${esc(x.location)} · ${esc(r.period.title)} (${dmy(r.period.from)} – ${dmy(r.period.to)})`) + `
     <div class="mdl-b">
       <div class="em-kv"><div><div class="l">Final score</div>${scChip(x.final, true)}</div><div><div class="l">FMS 80% · Delegation 20%</div>${scChip(x.fms)} ${scChip(x.delAvg)}</div><div><div class="l">FMS tasks</div><b class="num">${x.assigned === '' ? 0 : x.assigned}</b> assigned · <b class="num">${x.completed === '' ? 0 : x.completed}</b> on time ${emIconHtml(x.icon)}</div></div>
       <div class="tbl-wrap" style="padding:0"><table class="tbl"><thead><tr><th>System</th><th>Assigned</th><th>Completed</th><th>On time</th><th>Work Completion</th><th>Done On Time</th></tr></thead><tbody>${(x.systems || []).map(k => sysRow(EM_SYS_LABEL[k], k === 'del' ? 'weight 20%' : k === 'cl' ? 'FMS · this app' : 'FMS · from the FMS sheet' + (x.sys[k].assigned ? '' : ' · no step due'), x.sys[k], x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot)).join('')}</tbody></table></div>
-      <div class="muted" style="font-size:12.5px;margin:8px 0 14px">FMS = average of the system scores ((Work Completion + On Time) ÷ 2 each) = ${scFmt(x.fms)} · Final = ${scFmt(x.fms)} × 80% + ${scFmt(x.delAvg)} × 20%${x.fms === 'N/A' || x.delAvg === 'N/A' ? ' (only one part has a score → that one is used)' : ''} = <b>${scFmt(x.final)}</b>. Delegation tasks loaded from the old app count only when planned on/after the import day (the old app kept no completion dates).</div>
+      <div class="muted" style="font-size:12.5px;margin:8px 0 14px">FMS = average of the system scores ((Work Completion + On Time) ÷ 2 each) = ${scFmt(x.fms)} · Final = ${scFmt(x.fms)} × 80% + ${scFmt(x.delAvg)} × 20%${x.fms === 'N/A' || x.delAvg === 'N/A' ? ' (only one part has a score → that one is used)' : ''} = <b>${scFmt(x.final)}</b>. Delegation: a week-shifted task counts as not done in the week it was due; old-app tasks marked done count as done on time (the old app kept no completion day).</div>
       ${bad.length ? `<div class="sec-t">Late or not done — ${bad.length}</div><div class="tbl-wrap" style="padding:0;max-height:300px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(bad)}</tbody></table></div>` : ((x.items || []).length ? '<div class="note info" style="margin:0">Everything done on time 🎉</div>' : '<div class="muted">No task was due in this period.</div>')}
       ${good.length ? `<details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Done on time — ${good.length}</summary><div class="tbl-wrap" style="padding:0;max-height:260px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(good)}</tbody></table></div></details>` : ''}
     </div>
@@ -1346,7 +1348,7 @@ function openEmEdit(id) {
   const inp = (sys, f, v) => `<input type="number" class="inp num" min="0" max="5000" step="1" id="emE_${sys}_${f}" value="${v}" style="max-width:96px">`;
   const SY = x.systems || ['cl', 'del'], cur = sys => x.sys[sys];
   const sysRow = (sys, l) => `<tr><td><b>${l}</b><div class="sub">now ${cur(sys).assigned} / ${cur(sys).completed} / ${cur(sys).onTime}</div></td><td>${inp(sys, 'a', cur(sys).assigned)}</td><td>${inp(sys, 'c', cur(sys).completed)}</td><td>${inp(sys, 't', cur(sys).onTime)}</td><td id="emE_${sys}_s"></td></tr>`;
-  const adjList = (x.adj || []).map(a => `<tr><td class="num">${dmy(a.date)}</td><td>${esc(EM_SYS_LABEL[a.sys] || a.sys)}</td><td class="num">${[a.dA, a.dC, a.dT].map(v => (v > 0 ? '+' : '') + v).join(' / ')}</td><td>${esc(a.reason)}<div class="sub">${esc(a.at || '')}</div></td><td><button class="btn ghost sm" data-undo="${esc(a.id)}">${ic('undo', 'sm')} Undo</button></td></tr>`).join('');
+  const adjList = (x.adj || []).map(a => `<tr><td class="num">${dmy(a.date)}</td><td>${esc(EM_SYS_LABEL[a.sys] || a.sys)}</td><td class="num">${[a.dA, a.dC, a.dT].map(v => (v > 0 ? '+' : '') + v).join(' / ')}</td><td>${esc(a.reason)}<div class="sub">${esc(a.at || '')}</div>${a.notApplied ? `<div class="sub" style="color:var(--red)">${esc(a.notApplied)}</div>` : ''}</td><td><button class="btn ghost sm" data-undo="${esc(a.id)}">${ic('undo', 'sm')} Undo</button></td></tr>`).join('');
   const ov = modal(mHead('Edit EM Score — ' + esc(x.name), `${esc(x.empId)} · ${esc(P.title)} (${dmy(P.from)} – ${dmy(P.to)})`) + `
     <form class="mdl-b form" autocomplete="off" onsubmit="return false">
       <div class="note info" style="margin:0 0 12px">${ic('alert', 'sm')}<span>Type the <b>correct totals</b>. The tasks themselves are not changed — a correction with your reason is saved, the score and the live sheet re-calculate at once, and you can <b>Undo</b> it any time. To fix one task (wrong date, done earlier, wrong doer) better use Edit on that task.</span></div>

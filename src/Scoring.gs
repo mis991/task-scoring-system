@@ -19,11 +19,14 @@
  * Where the rows come from: PC Checklist (Office, Factory, ALCO) and Delegation = this app's own tabs; D2C / Hiring /
  * Firing = the FmsSteps tab, read from the FMS Google Sheets by Fms.gs.
  *
- * Delegation counts the tasks given in the Delegation app (Pending / Completed). Revised rows ("Week Shifted")
- * and deleted rows are not counted — the latest revision is. The one-time copies of checklist tasks made at
- * the first data load ("Initial data") are NOT counted, because the same work is already scored in PC Checklist
- * (setting SCORE_INITIAL_DEL = yes counts them). Tasks loaded from the OLD Delegation app ("Old system") count only when
- * planned on/after the import day (DEL_IMPORT_DAY) — the old app never recorded completion dates.
+ * Delegation counts every row of the Delegation app (decided 4 Dec 2026):
+ *   - Pending / Completed rows as usual.
+ *   - A revised row ("Week Shifted": REVISE closes it and adds a new row with the later date) counts as ASSIGNED and NOT
+ *     DONE in the week it was due — a shift is a missed deadline. The new row is then scored on its own date.
+ *   - Tasks loaded from the OLD Delegation app ("Old system") count too. The old app recorded no completion day: a
+ *     Completed old row (never shifted again) counts as done ON TIME on its planned date. Done later in this app → its real date.
+ *   - Deleted rows are not counted. The one-time copies of checklist tasks made at the first data load ("Initial data")
+ *     are NOT counted, because the same work is already scored in PC Checklist (setting SCORE_INITIAL_DEL = yes counts them).
  *
  * People + IDs + Location come from the original "Master doer" list (copied once below, same order).
  * Anyone added later in the app is added at the end automatically.
@@ -291,6 +294,30 @@ function emOldFetch_(today) {
   return { from: P.from, rows: rows, stale: stale, at: stamp_(new Date()) };
 }
 
+/** EM_OLD keeps the read copy for the week. Packed as arrays: Apps Script allows 9 KB per property value (objects were ~10 KB). */
+const EM_OLD_F = ['name', 'location', 'fms', 'del', 'final', 'assigned', 'completed', 'icon'];
+function emOldPack_(o) {
+  const rows = {};
+  Object.keys(o.rows).forEach(function (id) {
+    const r = o.rows[id];
+    rows[id] = EM_OLD_F.map(function (f) { return r[f]; }).concat(r.cl, r.d2c, r.hiring, r.firing);
+  });
+  return JSON.stringify({ v: 2, from: o.from, at: o.at, stale: o.stale, rows: rows });
+}
+function emOldUnpack_(txt) {
+  let j = null;
+  try { j = JSON.parse(txt || 'null'); } catch (e) { return null; }
+  if (!j || j.v !== 2 || !j.rows) return null;
+  const rows = {};
+  Object.keys(j.rows).forEach(function (id) {
+    const a = j.rows[id], r = {};
+    EM_OLD_F.forEach(function (f, i) { r[f] = a[i]; });
+    r.cl = a.slice(8, 10); r.d2c = a.slice(10, 12); r.hiring = a.slice(12, 14); r.firing = a.slice(14, 16);
+    rows[id] = r;
+  });
+  return { from: j.from, at: j.at, stale: j.stale || [], rows: rows };
+}
+
 function emOldErrorText_(e) {
   const m = String((e && e.message) || e || '');
   if (/not connected|GOOGLE_SERVICE_ACCOUNT_FILE/i.test(m)) return 'Google Sheets is not connected on this server (no service account yet).';
@@ -306,11 +333,14 @@ function emCompareFacts_(fms, from, hol) {
   const F = function (id) { return f[id] = f[id] || { sundayHiring: 0, sundayFiring: 0, d2cMonday: 0, holidayMoved: 0 }; };
   (fms || []).forEach(function (o) {
     const sp = o.SheetPlanned instanceof Date ? ymd_(o.SheetPlanned) : '', pl = o.Planned instanceof Date ? ymd_(o.Planned) : '';
-    if (!sp || sp < addDays_(from, -2) || sp >= end) return;
+    if (!sp || sp < addDays_(from, -14) || sp >= end) return;   // a step can be moved over several holidays into the week
     const id = String(o.EmpID), sys = String(o.Sys);
     if ((sys === 'hiring' || sys === 'firing') && sp >= from && isoWeekday_(sp) === 7) F(id)[sys === 'hiring' ? 'sundayHiring' : 'sundayFiring']++;
     if (sys === 'd2c' && Number(o.StepNo) === 1 && pl === from) F(id).d2cMonday++;
-    if (sys === 'd2c' && pl !== sp && hol[sp] && !old[sp] && (pl >= from && pl < end || sp >= from)) F(id).holidayMoved++;
+    if (sys === 'd2c' && sp) {   // the old D2C sheets moved Sunday / holiday steps with their own Holiday List, the app with its Holidays tab
+      const op = nextWorkingDay_(sp, old);
+      if (op !== pl && (pl >= from && pl < end || op >= from && op < end)) F(id).holidayMoved++;
+    }
   });
   return f;
 }
@@ -406,12 +436,15 @@ function api_emCompare(token, refresh) {
   requireAdmin_(token);
   const props = PropertiesService.getScriptProperties(), P = emPeriod_('last');
   if (!emSourceId_()) return { off: true };
-  let old = null, error = '';
-  try { old = JSON.parse(props.getProperty('EM_OLD') || 'null'); } catch (e) { old = null; }
+  let old = emOldUnpack_(props.getProperty('EM_OLD')), error = '';
   if (old && old.from !== P.from) old = null;
   if (refresh || !old) {
-    try { old = emOldFetch_(); props.setProperty('EM_OLD', JSON.stringify(old)); }
-    catch (e) { error = emOldErrorText_(e); }
+    let fresh = null;
+    try { fresh = emOldFetch_(); } catch (e) { error = emOldErrorText_(e); }
+    if (fresh) {
+      old = fresh;
+      try { props.setProperty('EM_OLD', emOldPack_(fresh)); } catch (e) { console.error('EM_OLD not kept: ' + e.message); }   // not keeping the copy only means it is read again next time
+    }
   }
   if (!old) return { error: error, period: P };
   const res = emCompare_(old, {});
@@ -438,13 +471,12 @@ function emCompute_(key, opts) {
   const P = emPeriod_(key, today);
   const data = opts.data || emData_();
   const countInitial = getSetting_('SCORE_INITIAL_DEL', 'no') === 'yes';
-  const delFrom = opts.delFrom != null ? opts.delFrom : (PropertiesService.getScriptProperties().getProperty('DEL_IMPORT_DAY') || '');
   const tally = {};   // empId → {cl, d2c, hiring, firing, del: {a, c, t}, items: []}
   const T = function (id) {
     if (!tally[id]) { tally[id] = { items: [] }; EM_SYS.forEach(function (k) { tally[id][k] = { a: 0, c: 0, t: 0 }; }); }
     return tally[id];
   };
-  const take = function (sys, empId, due, plannedAt, doneAt, task, ref) {
+  const take = function (sys, empId, due, plannedAt, doneAt, task, ref, shifted) {
     if (!due || due < P.from || due >= P.cut) return;
     if (isoWeekday_(due) === 7) return;            // Mon–Sat: nothing planned on a Sunday counts
     const doneYmd = doneAt ? ymd_(doneAt) : '';
@@ -452,7 +484,7 @@ function emCompute_(key, opts) {
     if (due >= today && !isDone) return;           // due today / later and not done yet → not counted yet
     const x = T(String(empId));
     const n = x[sys]; n.a++;
-    let st = 'Not done';
+    let st = shifted ? 'Week shifted' : 'Not done';
     if (isDone) {
       n.c++;
       const onTime = plannedAt ? doneAt.getTime() <= plannedAt.getTime() : doneYmd <= due;
@@ -469,11 +501,17 @@ function emCompute_(key, opts) {
     take('cl', c.EmpID, due, planned, c.Status === 'Completed' ? asDate(c.Actual) : null, c.Task, c['Task ID']);
   });
   data.del.forEach(function (t) {
-    if (t.Status !== 'Pending' && t.Status !== 'Completed') return;
+    const s = String(t.Status), due = asDate(t.PlannedDate) ? ymd_(t.PlannedDate) : '';
+    if (s !== 'Pending' && s !== 'Completed' && s !== 'Week Shifted') return;
     if (!countInitial && t.CreatedBy === 'Initial data') return;
-    if (t.CreatedBy === 'Old system' && (!delFrom || ymd_(t.PlannedDate) < delFrom)) return;   // old Delegation app: no completion dates before the import
-    if (t.Status === 'Completed' && !(t.CompletedAt instanceof Date)) return;
-    take('del', t.EmpID, ymd_(t.PlannedDate), null, t.Status === 'Completed' ? asDate(t.CompletedAt) : null, t.Task, t.TaskID);
+    if (s === 'Week Shifted') { take('del', t.EmpID, due, null, null, t.Task, t.TaskID, true); return; }   // shifted = missed in the week it was due
+    let done = null;
+    if (s === 'Completed') {
+      done = asDate(t.CompletedAt);
+      if (!done && t.CreatedBy === 'Old system' && due) done = parseYmd_(due);   // old app: no completion day → on time, on its planned date
+      if (!done) return;
+    }
+    take('del', t.EmpID, due, null, done, t.Task, t.TaskID);
   });
   (data.fms || []).forEach(function (f) {   // D2C / Hiring / Firing steps (FmsSteps); a step whose planned date could not be read is listed by Fms.gs, not scored
     const sys = String(f.Sys), planned = asDate(f.Planned);
@@ -483,8 +521,9 @@ function emCompute_(key, opts) {
 
   // manual corrections (EmAdjust) dated inside this period
   const adjBy = {};
+  const adjTo = P.key === 'last' ? addDays_(P.from, 6) : P.to;   // Last Week is scored Mon–Sat, but a correction dated on its Sunday still belongs to it
   data.adj.forEach(function (a) {
-    if (a.date < P.from || a.date > P.to) return;
+    if (a.date < P.from || a.date > adjTo) return;
     (adjBy[a.empId] = adjBy[a.empId] || []).push(a);
   });
 
@@ -499,7 +538,10 @@ function emCompute_(key, opts) {
     const noFms = emNoFms_(loc);
     const n = {}, st = {};   // n = counts incl. corrections, before clamping (api_emAdjust adds its delta to this)
     EM_SYS.forEach(function (k) { n[k] = { a: x[k].a, c: x[k].c, t: x[k].t }; });
-    adj.forEach(function (a) { const s = n[a.sys]; if (s) { s.a += a.dA; s.c += a.dC; s.t += a.dT; } });
+    adj.forEach(function (a) {
+      if (a.oldBase && ((a.sys === 'cl' && EM_LOC_SRC[loc]) || a.sys === 'del')) { a.notApplied = EM_OLD_ADJ_NOTE[a.sys]; return; }   // see emMethodSince_
+      const s = n[a.sys]; if (s) { s.a += a.dA; s.c += a.dC; s.t += a.dT; }
+    });
     EM_SYS.forEach(function (k) { st[k] = emStats_(n[k]); });
     st.cl.src = 'app';
     const fmsSys = noFms ? [] : EM_FMS_SYS.filter(function (k) { return st[k].assigned > 0; });
@@ -566,14 +608,29 @@ function emFmsInfo_() {
 function emAdjustments_() {
   let rows = [];
   try { rows = readAll_(SHEET.ADJ); } catch (e) { return []; }
+  const since = emMethodSince_();
   return rows.filter(function (a) { return String(a.Status) !== 'Removed'; }).map(function (a) {
     return {
       id: String(a.AdjID), empId: String(a.EmpID), name: a.Name, sys: EM_SYS.indexOf(String(a.Sys)) >= 0 ? String(a.Sys) : 'cl',
       date: a.Date instanceof Date ? ymd_(a.Date) : String(a.Date).slice(0, 10),
       dA: Number(a.dAssigned) || 0, dC: Number(a.dCompleted) || 0, dT: Number(a.dOnTime) || 0,
       reason: String(a.Reason || ''), at: stamp_(a.CreatedAt), by: String(a.CreatedBy || ''),
+      oldBase: a.CreatedAt instanceof Date && a.CreatedAt.getTime() < since,   // made before the new method (see emMethodSince_)
     };
   });
+}
+
+/**
+ * When this app first scored with the new method. A correction is a +/− on the counts of its time; two counts changed:
+ *  - PC Checklist of Factory / ALCO people (were the original dashboard's numbers, now the app's own rows);
+ *  - Delegation of everyone (week shifts and old-app tasks are now counted).
+ * Such corrections made before are not applied (they are listed, to be entered again if still needed).
+ */
+function emMethodSince_() {
+  const props = PropertiesService.getScriptProperties();
+  let v = Number(props.getProperty('EM_METHOD2_AT'));
+  if (!v) { v = Date.now(); props.setProperty('EM_METHOD2_AT', String(v)); }
+  return v;
 }
 
 /**
@@ -840,12 +897,17 @@ function emWriteDetail_(ss, results) {
   });
 }
 
+const EM_OLD_ADJ_NOTE = {
+  cl: 'Not applied: made when this checklist came from the original dashboard — enter it again if still needed',
+  del: 'Not applied: made before week shifts and old-app tasks were counted — enter it again if still needed',
+};
+
 function emWriteAdjust_(ss, adj) {
   const sh = emSheet_(ss, EM_TABS.adjust);
-  const head = ['Date', 'EmpID', 'Name', 'System', 'Assigned +/−', 'Completed +/−', 'On time +/−', 'Reason', 'Changed at', 'By', 'ID'];
+  const head = ['Date', 'EmpID', 'Name', 'System', 'Assigned +/−', 'Completed +/−', 'On time +/−', 'Reason', 'Changed at', 'By', 'ID', 'Note'];
   sh.getRange(1, 1, 1, head.length).setValues([head]);
   const vals = adj.slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; }).map(function (a) {
-    return [a.date, a.empId, a.name, EM_SYS_NAME[a.sys] || a.sys, a.dA, a.dC, a.dT, a.reason, a.at, a.by, a.id];
+    return [a.date, a.empId, a.name, EM_SYS_NAME[a.sys] || a.sys, a.dA, a.dC, a.dT, a.reason, a.at, a.by, a.id, a.notApplied || ''];
   });
   if (vals.length) sh.getRange(2, 1, vals.length, head.length).setValues(vals);
   else sh.getRange(2, 1).setValue('No manual corrections.');
@@ -864,6 +926,7 @@ function emWriteAbout_(ss) {
     ['System score = (Work Completion + Work Done On Time) ÷ 2   (an N/A on-time counts as 0, so nothing done = −50)'],
     ['FMS (80%) = AVERAGE of the person’s FMS system scores (PC Checklist, D2C, Hiring, Firing — the ones with tasks in that period)'],
     ['Delegation (20%) = the Delegation system score'],
+    ['Delegation: a week-shifted task (REVISE) counts as assigned and NOT done in the week it was due; the new date is scored again. Tasks of the old Delegation app marked done count as done on time on their planned date (the old app kept no completion day).'],
     ['Final Score = FMS × 80% + Delegation × 20%  ·  only one of them → that one  ·  location Delegation / AI Automation → Delegation only'],
     ['Columns: Final Score · FMS (80%) · Delegation (20%) · tasks · Status · then Work Completion (WC) / Work Done On Time (WOT) of every system. Blank = the system does not apply to that person; N/A = no task in the period. Counts of every system: "EM Score Detail".'],
     ['Number of Tasks Assigned = tasks planned · Number of Tasks Completed = tasks done ON TIME (summed over the FMS systems)'],
