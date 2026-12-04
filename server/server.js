@@ -31,6 +31,8 @@ const check = store.integrity();
 if (check !== 'ok') { log('error', 'DATABASE INTEGRITY CHECK FAILED: ' + check + ' — restore the newest backup (README → Restore).'); process.exit(1); }
 const rt = createRuntime({ store, srcDir: cfg.SRC_DIR, filesDir: cfg.FILES_DIR, baseUrl: cfg.BASE_URL, log });
 const props = rt.ctx.PropertiesService.getScriptProperties();
+const { Auth, loginPage, notReadyPage, setupPage } = require('./auth');
+const auth = new Auth(store.db, { secure: /^https:/i.test(cfg.BASE_URL) });
 
 if (!rt.sheetNames().includes('Employees')) {
   log('info', 'Empty database → running setup (loads all employees, checklist, history and delegation data once)…');
@@ -78,9 +80,11 @@ function render(file, vars, title) {
 }
 
 /* ---------------- access ---------------- */
-// No password set = open app, exactly like the Google version ("anyone with the link").
-// APP_PASSWORD set = the main app asks for it (username: admin). Employee links (?u=&k=) never need it.
+// Accounts exist (node cli.js user-add) = sign in with email + password; only roles with app access open the app.
+// No account yet: the old rules — no APP_PASSWORD = open app; APP_PASSWORD = browser asks for it (username: admin).
+// Employee links (?u=&k=) never need a sign-in.
 function authorized(req) {
+  if (auth.enabled()) { const u = auth.user(req); return !!(u && u.app); }
   if (!cfg.APP_PASSWORD) return true;
   const h = String(req.headers.authorization || '');
   if (!h.startsWith('Basic ')) return false;
@@ -88,8 +92,15 @@ function authorized(req) {
   const a = Buffer.from(String(p || '')), b = Buffer.from(cfg.APP_PASSWORD);
   return u === 'admin' && a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-function askLogin(res) { res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="ZV Task Hub", charset="UTF-8"', 'content-type': 'text/plain' }); res.end('Login required'); }
+function askLogin(res) {
+  if (auth.enabled()) { const u = auth.user(res.req); return u ? send(res, 200, 'text/html; charset=utf-8', notReadyPage(u)) : send(res, 302, 'text/plain', '', { location: '/login?next=' + encodeURIComponent(res.req.url) }); } res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="ZV Task Hub", charset="UTF-8"', 'content-type': 'text/plain' }); res.end('Login required'); }
 
+/** who is signed in + Sign out, bottom-left of the main app */
+function userChip(u) {
+  const e = x => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  return '<div id="zvMe" style="position:fixed;left:12px;bottom:12px;z-index:50;background:#fff;border:1px solid #E3DDEE;border-radius:20px;padding:6px 12px;font:13px Roboto,system-ui,Arial,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.08)" title="' + e(u.email) + '">' +
+    e(u.name) + ' · ' + e(u.roleLabel) + ' · <a href="/logout" style="color:#6A1B9A;font-weight:600;text-decoration:none">Sign out</a></div>';
+}
 const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'SAMEORIGIN' };
 const zlib = require('zlib');
 function send(res, code, type, body, extra) {
@@ -121,11 +132,41 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/health') {
       return send(res, 200, 'application/json', JSON.stringify({ ok: true, queue: waiting.length, time: new Date().toISOString(), mailConfigured: !!(process.env.SMTP_USER && process.env.SMTP_PASS) }));
     }
+    if (p === '/login' && auth.enabled()) {
+      const safeNext = n => /^\/(?!\/)[^\s]*$/.test(String(n || '')) ? n : '/';
+      if (req.method === 'GET') return auth.user(req) ? send(res, 302, 'text/plain', '', { location: safeNext(url.searchParams.get('next')) }) : send(res, 200, 'text/html; charset=utf-8', loginPage({ next: url.searchParams.get('next') }));
+      if (req.method === 'POST') {
+        const f = new URLSearchParams(await readBody(req, 8192));
+        try {
+          const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+          const r = auth.login(f.get('email'), f.get('password'), ip);
+          log('info', 'sign-in ' + r.user.email + ' (' + r.user.role + ')');
+          return send(res, 303, 'text/plain', '', { location: safeNext(f.get('next')), 'set-cookie': auth.setCookie(r.token) });
+        } catch (e) { return send(res, 401, 'text/html; charset=utf-8', loginPage({ error: e.message, email: f.get('email'), next: f.get('next') })); }
+      }
+    }
+    if (p === '/setup') {   // first account only: while none exists, and only from this computer (not through a proxy)
+      const local = /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(req.socket.remoteAddress || '') && !req.headers['x-forwarded-for'];
+      if (auth.enabled() || !local) return send(res, 404, 'text/plain', 'Not found');
+      if (req.method === 'GET') return send(res, 200, 'text/html; charset=utf-8', setupPage({}));
+      if (req.method === 'POST') {
+        const f = new URLSearchParams(await readBody(req, 8192));
+        try {
+          if (f.get('password') !== f.get('password2')) throw new Error('The two passwords are not the same.');
+          const u = auth.addUser({ email: f.get('username'), name: f.get('name'), role: 'director', password: f.get('password') });
+          log('info', 'first account made: ' + u + ' (director) — sign-in is now on');
+          return send(res, 303, 'text/plain', '', { location: '/login' });
+        } catch (e) { return send(res, 400, 'text/html; charset=utf-8', setupPage({ error: e.message, username: f.get('username'), name: f.get('name') })); }
+      }
+    }
+    if (p === '/logout') { auth.logout(req); return send(res, 303, 'text/plain', '', { location: auth.enabled() ? '/login' : '/', 'set-cookie': auth.clearCookie() }); }
+    if (req.method === 'GET' && p === '/me') { const u = auth.user(req); return send(res, 200, 'application/json', JSON.stringify(u ? { user: u } : { user: null, accounts: auth.enabled() })); }
     if (req.method === 'GET' && (p === '/' || p === '/exec')) {
       const u = url.searchParams.get('u'), k = url.searchParams.get('k');
       if (u && k) return send(res, 200, 'text/html; charset=utf-8', render('EmployeePage', { empId: u, key: k }, 'My Tasks · ZV Steels Pvt. Ltd.'));
       if (!authorized(req)) return askLogin(res);
-      return send(res, 200, 'text/html; charset=utf-8', render('Index', {}, 'ZV Task Hub'));
+      const me = auth.enabled() && auth.user(req);
+      return send(res, 200, 'text/html; charset=utf-8', render('Index', {}, 'ZV Task Hub') + (me ? userChip(me) : ''));
     }
     if (req.method === 'POST' && p === '/rpc') {
       if (req.headers['x-requested-with'] !== 'ZVTaskHub') return send(res, 403, 'text/plain', 'Forbidden');
@@ -205,7 +246,8 @@ function backup(kind) {
 server.listen(cfg.PORT, cfg.HOST, () => {
   log('info', 'ZV Task Hub running on http://' + cfg.HOST + ':' + cfg.PORT + '  (public link ' + cfg.BASE_URL + ')  db ' + cfg.DB_FILE);
   if (!process.env.SMTP_USER || !process.env.SMTP_PASS) log('warn', 'SMTP_USER / SMTP_PASS not set — emails will show as failed until they are set in .env');
-  if (!cfg.APP_PASSWORD) log('warn', 'APP_PASSWORD not set — anyone with the link can open the app (same as the Google version).');
+  if (auth.enabled()) log('info', 'sign-in on: ' + auth.list().filter(u => u.active).length + ' active account(s)');
+  else if (!cfg.APP_PASSWORD) log('warn', 'APP_PASSWORD not set — anyone with the link can open the app (same as the Google version).');
   if (!cfg.NO_JOBS) { setTimeout(tick, 5000); setInterval(tick, 30000); }
 });
 
