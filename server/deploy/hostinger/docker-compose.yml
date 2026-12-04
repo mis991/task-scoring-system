@@ -1,0 +1,14 @@
+# HTTPS for ZV Task Hub: Traefik (Let's Encrypt) -> this small relay -> the app on the host (172.17.0.1:8080, not public)
+services:
+  relay:
+    image: alpine/socat
+    restart: unless-stopped
+    command: TCP-LISTEN:8080,fork,reuseaddr TCP:host.docker.internal:8080
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.zvtasks.rule=Host(`tasks.srv2190301.hstgr.cloud`)
+      - traefik.http.routers.zvtasks.entrypoints=websecure
+      - traefik.http.routers.zvtasks.tls.certresolver=letsencrypt
+      - traefik.http.services.zvtasks.loadbalancer.server.port=8080
