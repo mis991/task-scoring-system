@@ -190,6 +190,9 @@ The step lists are copied exactly from the current scoring sheets, so the same s
 - [x] An "Old vs New" view per person for Last Week. It shows the difference and the reason (one of the expected differences above, or "unexplained"). ✅ (3 Dec 2026)
 - [ ] Run on Mondays 7 Dec and 14 Dec 2026. Every unexplained difference is fixed or explained before retiring the old dashboard.
   - Needs the app to read the old dashboard: the service account (Stage 5) on the server, or the Google (Apps Script) version of the app.
+  - 4 Dec 2026: `node server/tools/em-compare-report.js [YYYY-MM-DD]` runs the check on a copy of the local database and writes `server/data/em-checks/<Monday>.md` / `.json`. Scheduled (desktop app) for Mon 7 and Mon 14 Dec, 15:00.
+    - The old dashboard can be read while still loading (week cells empty, most scores N/A); the script reads again, up to 4 times, 2 minutes apart.
+    - The local checklist / delegation data ends on 3 Dec. A PC Checklist-only difference in a later week is marked "local data missing". D2C, Hiring and Firing are read live.
 
 **As built**
 - **Reading the old dashboard** (`emOldFetch_`, read only): `Dashboard (weekly)` A6:S of the original EM Scoring Dashboard (`EM_SOURCE_ID`; empty = comparison off).
