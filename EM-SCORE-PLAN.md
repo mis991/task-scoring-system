@@ -224,6 +224,18 @@ The step lists are copied exactly from the current scoring sheets, so the same s
 - The Old vs New tab reads again when the page was left open into a new week.
 - Tests: `em-test.js` 32 · `fms-test.js` 9 · `server-test.js` 38. Dry run 23–28 Nov unchanged: 51 same, 1 explained, 0 unexplained.
 
+**Delegation rule (decided 4 Dec 2026)**, after reading the old Delegation app ("Delegation Sheet v7", tab Master):
+- The Master tab has no completion day. A week shift (REVISE) closes a row as "Week Shifted" and adds a new row with the later date. There are 2,147 shifts; 2,125 of them are followed by a later row of the same task.
+- **A week shift counts as assigned and NOT done** in the week it was due, for old and new tasks. The new row is scored on its own date.
+- **Old-app tasks count.** The import-day rule (`DEL_IMPORT_DAY`) is gone. An old row marked Completed counts as done **on time** on its planned date. Done later in this app → its real completion date.
+- Delegation corrections made before this rule are listed but not applied (their +/− was on the old counts).
+- Result on the local data:
+  - Last Week 23–28 Nov: 9 people, 32 tasks, 8 done on time.
+  - This Week: 15 people, 115 tasks. The 59 overdue old tasks are now counted as not done.
+  - Last Month: 20 people, 290 tasks.
+  - Old vs New: 42 same, 10 explained (9 × "Delegation now scored", Tabassum done-on-time), 0 unexplained.
+- Tests: `em-test.js` 34.
+
 ### Stage 5: Server go-live
 - [ ] Google service account created; key placed on the server (`GOOGLE_SERVICE_ACCOUNT_FILE`).
   - 4 Dec 2026: the existing `d2c-dashboard@rare-mechanic-515616-n3.iam.gserviceaccount.com` is reused, connected on the local PC only.

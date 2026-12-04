@@ -30,7 +30,7 @@ const del = (empId, planned, done) => ({ TaskID: 'T' + (++id), EmpID: empId, Tas
 const fms = (sys, empId, planned, done) => ({ Sys: sys, EmpID: empId, Ref: 'R-' + (++id), Step: sys + ' step', Planned: planned ? D(planned) : '', Actual: done ? D(done) : '' });
 const run = (key, data, extra) => {
   const d = Object.assign({ cl: [], del: [], fms: [], adj: [], emps: [] }, data);
-  const r = C.emCompute_(key, Object.assign({ today: TODAY, data: d, delFrom: '', items: true }, extra || {}));
+  const r = C.emCompute_(key, Object.assign({ today: TODAY, data: d, items: true }, extra || {}));
   return { period: plain(r.period), row: e => plain(r.rows.find(x => x.empId === e)) };
 };
 const cnt = s => [s.assigned, s.completed, s.onTime];
@@ -148,10 +148,34 @@ t('FMS steps whose planned date could not be read are not scored', () => {
   assert.deepStrictEqual(cnt(r.row('ID-26').sys.d2c), [1, 1, 1]);
 });
 
-t('Delegation rows: cancelled / week-shifted / initial-data copies are not counted', () => {
+t('Delegation rows: a week shift counts as not done in the week it was due; cancelled / initial-data copies are not counted', () => {
   const x = del('ID-1', '2026-11-24', '');
-  const r = run('last', { del: [Object.assign({}, x, { Status: 'Cancelled' }), Object.assign({}, x, { Status: 'Week Shifted' }), Object.assign({}, x, { CreatedBy: 'Initial data' }), x] });
-  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [1, 0, 0]);
+  const r = run('last', { del: [Object.assign({}, x, { Status: 'Cancelled' }), Object.assign({}, x, { Status: 'Week Shifted' }), Object.assign({}, x, { CreatedBy: 'Initial data' }), x] }, { items: true });
+  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [2, 0, 0]);
+  assert.deepStrictEqual(r.row('ID-1').items.map(i => i.status).sort(), ['Not done', 'Week shifted']);
+});
+
+t('Delegation: shifted before its due date → counted once the due date has passed; the new row is scored on its own date', () => {
+  // This Week (today Thu 3 Dec): shifted from Fri 4 Dec (not due yet) and from Tue 1 Dec (missed) → new row Wed 2 Dec done on time
+  const r = run('week', { del: [Object.assign(del('ID-1', '2026-12-04', ''), { Status: 'Week Shifted' }), Object.assign(del('ID-1', '2026-12-01', ''), { Status: 'Week Shifted' }),
+    del('ID-1', '2026-12-02', '2026-12-02 10:00')] });
+  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [2, 1, 1]);
+  assert.strictEqual(r.row('ID-1').delAvg, -25);   // WC −50, WOT 0
+});
+
+t('Delegation: old-app tasks count — done = on time on the planned date; done later in this app = its real date', () => {
+  const old = o => Object.assign(o, { CreatedBy: 'Old system' });
+  const r = run('last', { del: [
+    old(Object.assign(del('ID-1', '2026-11-24', ''), { Status: 'Completed' })),     // done in the old app, no day → on time
+    old(Object.assign(del('ID-1', '2026-11-25', ''), { Status: 'Week Shifted' })),  // shifted → not done
+    old(del('ID-1', '2026-11-26', '2026-11-27 10:00')),                            // marked done here, a day late
+    old(del('ID-1', '2026-11-27', '')),                                            // still pending → not done
+    old(Object.assign(del('ID-1', '2026-12-05', ''), { Status: 'Completed' })),     // planned after Last Week → not in it
+  ] });
+  assert.deepStrictEqual(cnt(r.row('ID-1').sys.del), [4, 2, 1]);
+  // a Completed row of THIS app without a completion date stays out (it cannot be scored)
+  const n = run('last', { del: [Object.assign(del('ID-1', '2026-11-24', ''), { Status: 'Completed' })] });
+  assert.deepStrictEqual(cnt(n.row('ID-1').sys.del), [0, 0, 0]);
 });
 
 t('manual corrections: per system, only in periods that contain the date', () => {
@@ -182,7 +206,7 @@ t('systems that apply to each person (blank columns for the others)', () => {
 
 t('sheet row: 19 columns, scores, status, WC / WOT per system', () => {
   const data = { fms: [fms('d2c', 'ID-25', '2026-11-24 19:00', '2026-11-24 10:00'), fms('d2c', 'ID-25', '2026-11-25 19:00', '')], del: [del('ID-25', '2026-11-24', '2026-11-24 09:00')] };
-  const x = C.emCompute_('last', { today: TODAY, data: Object.assign({ cl: [], adj: [], emps: [] }, data), delFrom: '' }).rows.find(y => y.empId === 'ID-25');
+  const x = C.emCompute_('last', { today: TODAY, data: Object.assign({ cl: [], adj: [], emps: [] }, data) }).rows.find(y => y.empId === 'ID-25');
   const v = plain(C.emRowValues_(x)), head = plain(rt.evalJs('EM_HEAD'));
   assert.strictEqual(head.length, 19);
   assert.strictEqual(v.length, 19);
@@ -383,11 +407,13 @@ t('corrections: one dated on the Sunday of Last Week still counts there', () => 
 t('corrections: Factory / ALCO checklist corrections made with the old method are listed, not applied', () => {
   const data = { cl: [cl('ID-28', '2026-11-24', '2026-11-24 10:00'), cl('ID-2', '2026-11-24', '2026-11-24 10:00')],
     adj: [{ empId: 'ID-28', sys: 'cl', date: '2026-11-24', dA: 5, dC: 0, dT: 0, oldBase: true }, { empId: 'ID-2', sys: 'cl', date: '2026-11-24', dA: 1, dC: 0, dT: 0, oldBase: true },
-      { empId: 'ID-28', sys: 'del', date: '2026-11-24', dA: 1, dC: 1, dT: 1, oldBase: false }] };
+      { empId: 'ID-28', sys: 'del', date: '2026-11-24', dA: 1, dC: 1, dT: 1, oldBase: false }, { empId: 'ID-2', sys: 'del', date: '2026-11-24', dA: 3, dC: 0, dT: 0, oldBase: true }] };
   const r = run('last', data), f = r.row('ID-28'), o = r.row('ID-2');
   assert.deepStrictEqual(cnt(f.sys.cl), [1, 1, 1]);                                  // Factory: not applied
-  assert.deepStrictEqual([f.adj[0].notApplied, cnt(f.sys.del)], [true, [1, 1, 1]]);  // still listed; other corrections apply
+  assert.deepStrictEqual([!!f.adj[0].notApplied, cnt(f.sys.del)], [true, [1, 1, 1]]);  // still listed; other corrections apply
   assert.deepStrictEqual(cnt(o.sys.cl), [2, 1, 1]);                                  // Office checklist was always the app's: applied
+  assert.deepStrictEqual(cnt(o.sys.del), [0, 0, 0]);                                 // Delegation corrections made before: not applied (shifts / old tasks now counted)
+  assert.match(o.adj.find(a => a.sys === 'del').notApplied, /week shifts/);
   // which corrections are "old method": created before the app first scored with the new method
   const since = rt.call('emMethodSince_', []);
   rt.evalJs("appendRows_(SHEET.ADJ, [{ AdjID: 'Aold', EmpID: 'ID-28', Name: 'x', Sys: 'cl', Date: '2026-11-24', dAssigned: 1, dCompleted: 0, dOnTime: 0, Reason: 'old', CreatedAt: new Date(" + (since - 86400000) + "), CreatedBy: 'App', Status: 'Active' }," +
