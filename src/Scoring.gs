@@ -736,7 +736,7 @@ function emLiveId_() {
 }
 function emLiveInfo_() {
   const id = emLiveId_();
-  return { id: id, url: id ? 'https://docs.google.com/spreadsheets/d/' + id + '/edit' : '', error: getSetting_('EM_LIVE_ERROR', ''), at: getSetting_('EM_LIVE_AT', '') };
+  return { id: id, url: id ? 'https://docs.google.com/spreadsheets/d/' + id + '/edit' : '', error: id ? getSetting_('EM_LIVE_ERROR', '') : '', at: getSetting_('EM_LIVE_AT', '') };
 }
 
 function api_emScore(token, key) {
