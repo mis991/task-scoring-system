@@ -4,6 +4,11 @@ Goal: the app's EM Score page becomes the real EM Score (replacing the demo), sh
 
 Tick each box when a stage is done and add an "As built" note under it.
 
+> **Status 5 Dec 2026: live.** The app runs on the Hostinger VPS at https://tasks.srv2190301.hstgr.cloud (sign-in required).
+> - EM Score: Checklist 40% + FMS 40% + Delegation 20%, with the 80/20 and 50/50 rules.
+> - The audit on live data shows 0 differences.
+> - Still open: Gmail App password (emails), adding Veena / Tabassum to Employees, HR and employee logins, and retiring the old dashboard (see Stage 5).
+
 ---
 
 ## 1. Decisions (settled with you)
@@ -260,15 +265,19 @@ The step lists are copied exactly from the current scoring sheets, so the same s
 - Tests: `em-test.js` 34.
 
 ### Stage 5: Server go-live
-- [ ] Google service account created; key placed on the server (`GOOGLE_SERVICE_ACCOUNT_FILE`).
+- [x] Google service account created; key placed on the server (`GOOGLE_SERVICE_ACCOUNT_FILE`). 5 Dec 2026: on the VPS, readable only by the app; all 5 FMS sheets read.
   - 4 Dec 2026: the existing `d2c-dashboard@rare-mechanic-515616-n3.iam.gserviceaccount.com` is reused, connected on the local PC only.
     - The local **live EM sheet is switched off** in Settings, and the server refuses writes to the FMS sheets and the old dashboard.
     - All 5 FMS sheets and the old dashboard read fine (Tabassum, Hiring and the old dashboard only through "anyone with the link").
     - Steps read: Veena 4,386 · Tabassum 3,395 · Sarika 948 · Hiring 378 (57 dates to check) · Firing 97 (43 dates to check).
     - Old vs New, live, Last Week 23–28 Nov, **with Hiring / Firing**: 51 same, 1 explained (Tabassum, done-on-time count), **0 unexplained**.
     - Most Hiring / Firing flags say "planned / done before the row was created": check column B (row created) of those sheets.
-- [ ] The 5 raw FMS sheets + the old EM dashboard shared with the service-account email as **Viewer**; the live EM sheet as **Editor**.
-- [ ] Deploy to the VPS (`server/deploy/`), HTTPS, `APP_PASSWORD` set, backups checked.
+- [x] The 5 raw FMS sheets + the old EM dashboard shared with the service-account email as **Viewer** (reads work). The live EM sheet stays **off** on the server (`EM_LIVE_SHEET_ID` empty): the app never writes to Google.
+- [x] Deploy to the VPS, HTTPS, sign-in, backups. 4–5 Dec 2026, see `server/deploy/hostinger/README.md`:
+  - Traefik serves HTTPS (Let's Encrypt).
+  - Sign-in uses accounts with roles (the director account exists) instead of `APP_PASSWORD`.
+  - Backups run daily, with a nightly copy kept for 90 days.
+  - Emails are still off: `SMTP_PASS` is not set and TEST MODE is on.
 - [ ] After week 2: old dashboard retired, comparison view removed.
 
 ---
@@ -297,3 +306,15 @@ The step lists are copied exactly from the current scoring sheets, so the same s
   - both checklists (ZV + ALCO)
   - all on time, nothing done, delayed
 - **Fix 3: AI Automation is scored like Office (decided 5 Dec 2026).** The checklist counts 80% and Delegation 20%. The N/A blanking of ID-41 / ID-42 is removed (`EM_HIDDEN` is empty). Only the location Delegation is scored on Delegation alone.
+- **Decision (5 Dec 2026): Sunday tasks stay out of the score (Mon–Sat only, as in the old MIS).** A task due on a Sunday never counts. Since September this leaves out 147 checklist tasks (mostly daily factory tasks) and 10 delegation tasks.
+- **Re-check on live (5 Dec 2026, after deploy):**
+  - The live code is the same as the tested code.
+  - The independent recalculation on fresh live data covered 13 dates × 4 periods, 2,964 person-periods: **0 differences**.
+  - No one has exactly FMS + Delegation yet (the D2C staff have no delegation tasks). That case is covered by a hand-worked test.
+
+## 7. Open items after go-live
+- **Emails:** put the Gmail App password into `SMTP_PASS` in the server's `.env` yourself (never in chat), then turn TEST MODE off in Settings.
+- **Employees:** add Veena (ID-25) and Tabassum (ID-26) to Employees (they are scored from the EM master list but have no employee record). Sarika (ID-27) is switched off. Tushar (ID-51) is switched off but has checklist tasks.
+- **Logins:** HR accounts (complete access) can be made now with `node cli.js user-add <username> hr "<Name>"`. The employee login (own tasks and score only) is not built yet.
+- **Old dashboard:** retire it after the 2-week Old vs New check (scheduled checks 7 and 14 Dec), then remove the comparison view.
+- **Own domain (optional):** e.g. `tasks.zvsteels.com`; see `server/deploy/hostinger/README.md`.
