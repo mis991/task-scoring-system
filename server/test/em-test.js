@@ -344,6 +344,11 @@ t('case: person in BOTH checklists (ZV + ALCO) → one checklist score, no secon
   assert.deepStrictEqual(pick(r.row('ID-10')), { final: -28.33, cl: -29.17, fms: 'N/A', part80: -29.17, del: -25, tasks: [6, 3, 1, 2] });
   assert.deepStrictEqual(cnt(r.row('ID-10').sys.cl), [4, 3, 2]);
   assert.strictEqual(r.row('ID-38'), undefined);
+  // the popup shows ZV and ALCO apart (the ALCO row is the one of an "Alco - …" employee ID); the score uses them together
+  const emps = [{ EmpID: 'ID-10', Location: 'Office' }, { EmpID: 'ID-38', Location: 'Alco - Office' }];
+  const s = run('last', { cl: both, emps: emps }).row('ID-10');
+  assert.deepStrictEqual([cnt(s.clCo.zv), cnt(s.clCo.alco), s.clCo.zv.score, s.clCo.alco.score], [[2, 2, 2], [2, 1, 0], 0, -75]);
+  assert.deepStrictEqual(s.items.filter(i => i.sys === 'cl').map(i => i.co), ['zv', 'zv', 'alco', 'alco']);
   [['ID-36', 'ID-6'], ['ID-37', 'ID-9'], ['ID-40', 'ID-23']].forEach(([alco, main]) => {
     const z = run('last', { cl: [cl(alco, '2026-11-24', '')] });
     assert.deepStrictEqual([cnt(z.row(main).sys.cl), z.row(alco)], [[1, 0, 0], undefined]);

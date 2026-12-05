@@ -506,9 +506,11 @@ function emCompute_(key, opts) {
   const countInitial = getSetting_('SCORE_INITIAL_DEL', 'no') === 'yes';
   const tally = {};   // empId → {cl, d2c, hiring, firing, del: {a, c, t}, items: []}
   const T = function (id) {
-    if (!tally[id]) { tally[id] = { items: [] }; EM_SYS.forEach(function (k) { tally[id][k] = { a: 0, c: 0, t: 0 }; }); }
+    if (!tally[id]) { tally[id] = { items: [], clCo: { zv: { a: 0, c: 0, t: 0 }, alco: { a: 0, c: 0, t: 0 } } }; EM_SYS.forEach(function (k) { tally[id][k] = { a: 0, c: 0, t: 0 }; }); }
     return tally[id];
   };
+  const empLoc = {};   // original EmpID → Location: an ALCO checklist row belongs to an "Alco - …" employee ID (shown apart in the popup only)
+  (data.emps || []).forEach(function (e) { empLoc[String(e.EmpID)] = String(e.Location || ''); });
   const take = function (sys, empId, due, plannedAt, doneAt, task, ref, shifted) {
     if (!due || due < P.from || due >= P.cut) return;
     if (isoWeekday_(due) === 7) return;            // Mon–Sat: nothing planned on a Sunday counts
@@ -517,14 +519,16 @@ function emCompute_(key, opts) {
     if (due >= today && !isDone) return;           // due today / later and not done yet → not counted yet
     const x = T(emPersonId_(empId));
     const n = x[sys]; n.a++;
+    const co = sys === 'cl' ? (/^alco/i.test(empLoc[String(empId)] || '') ? 'alco' : 'zv') : '';
+    const m = co ? x.clCo[co] : { a: 0, c: 0, t: 0 }; m.a++;
     let st = shifted ? 'Week shifted' : 'Pending';
     if (isDone) {
-      n.c++;
+      n.c++; m.c++;
       const onTime = plannedAt ? doneAt.getTime() <= plannedAt.getTime() : doneYmd <= due;
-      if (onTime) { n.t++; st = 'On time'; }
+      if (onTime) { n.t++; m.t++; st = 'On time'; }
       else st = doneYmd === due ? 'Delayed (after ' + Utilities.formatDate(plannedAt, APP.TZ, 'HH:mm') + ')' : 'Delayed (' + (dayNum_(doneYmd) - dayNum_(due)) + 'd)';
     }
-    if (opts.items) x.items.push({ sys: sys, ref: String(ref), task: task, due: due, done: doneYmd, status: st });
+    if (opts.items) x.items.push({ sys: sys, co: co, ref: String(ref), task: task, due: due, done: doneYmd, status: st });
   };
   const asDate = function (v) { return v instanceof Date && !isNaN(v) ? v : null; };
   data.cl.forEach(function (c) {
@@ -603,7 +607,7 @@ function emCompute_(key, opts) {
       fms: emNum_(fmsRaw) ? emRound_(fmsRaw) : fmsRaw, delAvg: delAvg, final: emFinal_(fmsRaw, emSysScore_(st.del), loc),
       clScore: emNum_(clRaw) ? emRound_(clRaw) : clRaw, fmsScore: emNum_(fmsOnly) ? emRound_(fmsOnly) : fmsOnly,
       assigned: tA, completed: tC, onTime: tT, delayed: tC - tT, pending: tA - tC, icon: emIcon_(tA, tT), oldAssigned: I, oldCompleted: J, wc: wc, wot: wot,
-      sys: st, fmsSys: fmsSys, systems: systems, cl: st.cl, del: st.del, other: other, raw: n, adj: adj,
+      sys: st, clCo: { zv: emStats_(x.clCo.zv), alco: emStats_(x.clCo.alco) }, fmsSys: fmsSys, systems: systems, cl: st.cl, del: st.del, other: other, raw: n, adj: adj,
       items: opts.items ? x.items.sort(function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : 0; }) : undefined,
     };
   };
