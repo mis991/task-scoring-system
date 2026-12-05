@@ -203,11 +203,13 @@ function syncChecklist_(onlyScheduleId) {
   const emps = {};
   getEmployees_().forEach(function (e) { emps[String(e.EmpID)] = e; });
 
+  const bySchedule = Object.create(null);
   const existing = {};           // sch|due → row obj
   const toDelete = [];
   const rows = readAll_(SHEET.CL);
   rows.forEach(function (c) {
     const due = String(c.DueDay || ymd_(c.Planned));
+    (bySchedule[c.ScheduleID] || (bySchedule[c.ScheduleID] = [])).push(c);
     existing[String(c.ScheduleID) + '|' + due] = c;
     if (c.MovedFrom) existing[String(c.ScheduleID) + '|' + String(c.MovedFrom)] = c;   // moved by Edit → its original slot stays "taken"
   });
@@ -220,10 +222,12 @@ function syncChecklist_(onlyScheduleId) {
     const expected = live ? occurrences_(ruleOf_(s), today, to, hol) : [];
     const expSet = {};
     expected.forEach(function (d) { expSet[d] = 1; });
+    const importedDates = new Set(String(s.FixedDates || '').split(','));
     // remove stale pending occurrences (today and future only)
-    rows.forEach(function (c) {
-      if (String(c.ScheduleID) !== sid || c.Status !== 'Pending' || c.MovedFrom) return;   // a hand-moved item is kept
+    (bySchedule[sid] || []).forEach(function (c) {
+      if (c.Status !== 'Pending' || c.MovedFrom) return;   // a hand-moved item is kept
       const due = String(c.DueDay || ymd_(c.Planned));
+      if (importedDates.has(due) && (!onlyScheduleId || live)) return;
       if (due >= today && !expSet[due]) toDelete.push(c._row);
     });
     expected.forEach(function (due) {
@@ -298,7 +302,7 @@ function api_addSchedule(token, f) {
     if (!isEmail_(emp.Email)) throw new Error(emp.Name + ' has no valid email. Add it in Settings → Employees first.');
     const rec = scheduleFromForm_(f, emp);
     const rule = rec._rule; delete rec._rule;
-    const id = 'S' + nextSeq_('SCH_SEQ', 1)[0];
+    const id = (f.company === 'Alco' ? 'ALCO-S' : 'S') + nextSeq_('SCH_SEQ', 1)[0];
     rec.ScheduleID = id; rec.Active = true; rec.CreatedAt = new Date(); rec.UpdatedAt = new Date();
     appendRows_(SHEET.SCH, [rec]);
     const created = syncChecklist_(id);

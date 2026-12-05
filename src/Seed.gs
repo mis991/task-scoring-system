@@ -100,7 +100,7 @@ function seedAll_() {
   const hol = holidaySet_();
 
   const schRows = p.schedules.map(function (s) {
-    s.id = 'S' + nextSeq_('SCH_SEQ', 1)[0];
+    s.id = (/^A[OF]-$/.test(s.prefix) ? 'ALCO-S' : 'S') + nextSeq_('SCH_SEQ', 1)[0];
     return {
       ScheduleID: s.id, EmpID: s.emp.EmpID, Name: s.emp.ChecklistName, Email: s.emp.Email, Department: s.dept, Task: s.task,
       Freq: s.rule.freq, Weekdays: s.rule.weekdays.join(','), MonthDay: s.rule.monthDay === '' ? '' : String(s.rule.monthDay),
@@ -202,7 +202,7 @@ function reloadChecklistFromOldSystem() {
 
     PropertiesService.getScriptProperties().setProperty('SCH_SEQ', '0');
     const schRows = p.schedules.map(function (s) {
-      s.id = 'S' + nextSeq_('SCH_SEQ', 1)[0];
+      s.id = (/^A[OF]-$/.test(s.prefix) ? 'ALCO-S' : 'S') + nextSeq_('SCH_SEQ', 1)[0];
       return {
         ScheduleID: s.id, EmpID: s.emp.EmpID, Name: s.emp.ChecklistName, Email: s.emp.Email, Department: s.dept, Task: s.task,
         Freq: s.rule.freq, Weekdays: s.rule.weekdays.join(','), MonthDay: s.rule.monthDay === '' ? '' : String(s.rule.monthDay),

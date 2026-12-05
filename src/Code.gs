@@ -386,6 +386,7 @@ function sh_(name) {
   return s;
 }
 
+function removedEmployee_(id) { return ['ID-13', 'ID-35', 'ID-39'].indexOf(String(id)) >= 0; }
 function readAll_(name) {
   const s = sh_(name);
   const cols = COLS[name];
@@ -397,7 +398,7 @@ function readAll_(name) {
     if (vals[i][0] === '' || vals[i][0] === null) continue;
     const o = { _row: i + 2 };
     for (let j = 0; j < cols.length; j++) o[cols[j]] = vals[i][j];
-    out.push(o);
+    if (!removedEmployee_(o.EmpID)) out.push(o);
   }
   return out;
 }
@@ -407,6 +408,7 @@ function rowFromObj_(name, obj) {
 }
 
 function appendRows_(name, objs) {
+  objs = objs.filter(function (obj) { return !removedEmployee_(obj.EmpID); });
   if (!objs.length) return;
   const s = sh_(name);
   const rows = objs.map(function (o) { return rowFromObj_(name, o); });
@@ -725,6 +727,10 @@ function api_bootstrap(token) {
   const hol = holidaySet_();
   const del = readAll_(SHEET.DEL);
   const cl = readAll_(SHEET.CL);
+  const alcoSchedules = {};
+  cl.forEach(function (row) {
+    if (/^A[OF]-/.test(String(row['Task ID']))) alcoSchedules[row.ScheduleID] = true;
+  });
   const cutoffDel = addDays_(today, -120);
   const cutoffCl = addDays_(today, -45);
   const q = readAll_(SHEET.QUEUE);
@@ -742,6 +748,7 @@ function api_bootstrap(token) {
   return {
     today: today,
     now: stamp_(new Date()),
+    checklistRoster: CHECKLIST_ROSTER,
     version: APP.VERSION,
     settings: getSettings_(),
     employees: (function () { const all = getEmployees_(); const owners = emailOwners_(all); return all.map(function (e) { const o = empToClient_(e); o.lastMail = byEmp[String(e.EmpID)] || null; o.emailHealth = emailHealth_(e, owners); return o; }); })(),
@@ -751,9 +758,9 @@ function api_bootstrap(token) {
         ((t.Status === 'Week Shifted' || t.Status === 'Cancelled') && ymd_(t.PlannedDate) >= cutoffDel);
     }).map(function (t) { const o = delToClient_(t); o.mail = byRef[String(t.TaskID)] || {}; return o; }),
     checklist: cl.filter(function (c) {
-      return c.Status === 'Pending' || ymd_(c.Actual) >= cutoffCl || ((c.Status === 'Not Done' || c.Status === 'Cancelled') && String(c.DueDay) >= cutoffCl) ||
+      return c.Status === 'Pending' || c.Status === 'Completed' || ((c.Status === 'Not Done' || c.Status === 'Cancelled') && String(c.DueDay) >= cutoffCl) ||
         (c.Status === 'Cancelled' && c.DeletedAt && ymd_(c.DeletedAt) >= cutoffCl);
-    }).map(function (c) { const o = clToClient_(c); o.mail = byRef[String(c['Task ID'])] || {}; return o; }),
+    }).map(function (c) { const o = clToClient_(c); o.company = alcoSchedules[c.ScheduleID] || /^ALCO-/.test(c.ScheduleID) ? 'Alco' : 'ZV'; o.mail = byRef[String(c['Task ID'])] || {}; return o; }),
     schedules: readAll_(SHEET.SCH).map(function (s) { return schToClient_(s, hol, today); }),
     mail: {
       quota: MailApp.getRemainingDailyQuota(),

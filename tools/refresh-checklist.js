@@ -86,9 +86,9 @@ SOURCES.forEach(src => {
     const [sheetRow, name0, email, dept, id0, freq0, task0, planned0, actual0] = r;
     const name = clean(name0), task = clean(task0), freq = clean(freq0).toUpperCase(), id = String(id0).trim();
     const p = when(planned0), a = actual0 ? when(actual0) : '';
-    if (!name || !task || !p || !/^\d+$/.test(id)) { problems.push(D[src].loc + ' row ' + sheetRow + ': ' + JSON.stringify(r).slice(0, 160) + ' — not a task row, skipped'); return; }
-    if (ids[id]) { problems.push(D[src].loc + ' row ' + sheetRow + ': Task ID ' + id + ' twice — second skipped'); return; }
-    if (actual0 && !a) problems.push(D[src].loc + ' row ' + sheetRow + ': Actual "' + actual0 + '" is not a date — kept as not done');
+    if (!name || !task || !p || !/^\d+$/.test(id)) { throw new Error(D[src].loc + ' row ' + sheetRow + ': invalid task ID, owner, task or planned date'); }
+    if (ids[id]) { throw new Error(D[src].loc + ' row ' + sheetRow + ': duplicate Task ID ' + id); }
+    if (actual0 && !a) throw new Error(D[src].loc + ' row ' + sheetRow + ': invalid Actual date ' + actual0);
     ids[id] = 1; rowsTotal++;
     if (src === 'office') maxOfficeId = Math.max(maxOfficeId, +id);
     const person = personOf(src, name);
@@ -126,7 +126,6 @@ function bestRule(f, dates) {
   return best.r;
 }
 
-const HORIZON = addDays(TODAY, 7);
 const tasks = [], history = [], report = [];
 order.forEach(k => {
   const g = groups[k];
@@ -140,7 +139,7 @@ order.forEach(k => {
   const ended = !future.length;
   const idx = tasks.length;
   tasks.push({ g, rule, fixed: future, fixedUntil: ended ? '' : last, ended, dueTime });
-  g.rows.filter(r => r.due <= HORIZON || r.actual).forEach(r => history.push([idx, r.id, r.due, r.hm, r.actual]));   // + rows done early (planned later)
+  g.rows.forEach(r => history.push([idx, r.id, r.due, r.hm, r.actual]));   // + rows done early (planned later)
   report.push({ src: D[g.src].loc, name: g.person, task: g.task, code: g.freq, rule: describe(Object.assign({ fixed: [], fixedUntil: '' }, rule)), time: dueTime.slice(0, 2) + ':' + dueTime.slice(2),
     rows: g.rows.length, done: g.rows.filter(r => r.actual).length, next: future.slice(0, 3), last: last, ended });
 });
@@ -192,7 +191,7 @@ const lines = history.map(h => { if (dn(h[2]) < D0) throw new Error('Planned bef
 const chunk = 1200, parts = [];
 for (let i = 0; i < lines.length; i += chunk) parts.push(lines.slice(i, i + chunk).join(';'));
 fs.writeFileSync(path.join(SRC, 'SeedHistory.gs'), `/**
- * SEED HISTORY — every old checklist row planned up to ${HORIZON} (today ${TODAY} + 7 days), from the 4 old sheets' Master tabs, loaded ONCE.
+ * SEED HISTORY — every old checklist row as of ${TODAY}, from the 4 old sheets' Master tabs, loaded ONCE.
  * ${history.length} rows: ${history.filter(h => h[4]).length} done (with the real Actual time), ${history.filter(h => !h[4]).length} not done (stay pending, like the old report).
  * Format (base36): taskIndex,oldTaskId,plannedDay(days since 2026-01-01),plannedHHmm(empty = 23:30),actual(minutes since 2026-01-01 00:00 IST; empty = not done)
  */
@@ -207,7 +206,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 fs.writeFileSync(path.join(OUTDIR, 'Data-Check-Report.html'), `<!doctype html><html><head><meta charset="utf-8"><title>Data check — PC Checklist import</title>
 <style>body{font:13px/1.45 Roboto,Segoe UI,Arial,sans-serif;margin:24px;color:#222}h1{font-size:20px;font-weight:500}table{border-collapse:collapse;width:100%}th{background:#FF8C00;text-align:left;padding:6px 8px;position:sticky;top:0}td{border-bottom:1px solid #eee;padding:5px 8px;vertical-align:top}.muted{color:#777}input{padding:6px 10px;width:320px;margin:8px 0}</style></head><body>
 <h1>Data check — PC Checklist from the 4 old sheets (${TODAY})</h1>
-<p>${SOURCES.map(s => '<b>' + D[s].loc + '</b> ' + D[s].master.length + ' rows').join(' · ')} → <b>${rowsTotal}</b> rows used · ${tasks.length} recurring tasks · ${history.length} rows loaded now (up to ${HORIZON}) · future dates checked: <b>${checked}</b>, differences: <b>${mism.length}</b></p>
+<p>${SOURCES.map(s => '<b>' + D[s].loc + '</b> ' + D[s].master.length + ' rows').join(' · ')} → <b>${rowsTotal}</b> rows used · ${tasks.length} recurring tasks · ${history.length} rows loaded now · future dates checked: <b>${checked}</b>, differences: <b>${mism.length}</b></p>
 ${added.length ? '<p>People added from the Factory / Alco sheets: ' + esc(added.join(', ')) + '</p>' : ''}
 ${emailDiff.length ? '<p>Email kept from the Office data (the other sheet differs): ' + esc(emailDiff.join(' · ')) + '</p>' : ''}
 ${problems.length ? '<p>Rows not used / notes:<br>' + problems.map(esc).join('<br>') + '</p>' : ''}

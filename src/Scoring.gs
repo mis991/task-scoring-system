@@ -598,13 +598,14 @@ function emCompute_(key, opts) {
       items: opts.items ? x.items.sort(function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : 0; }) : undefined,
     };
   };
-  EM_MASTER.forEach(function (m) { seen[m[0]] = 1; rows.push(make(m[0], m[1], (byId[m[0]] && byId[m[0]].Location) || m[2], true)); });
+  EM_MASTER.forEach(function (m) { if (removedEmployee_(m[0])) return; seen[m[0]] = 1; rows.push(make(m[0], m[1], (byId[m[0]] && byId[m[0]].Location) || m[2], true)); });
   emps.forEach(function (e) {
     const id = String(e.EmpID);
-    if (seen[id] || !isActive_(e)) return;
+    if (seen[id]) return;
     seen[id] = 1;
     rows.push(make(id, e.Name, e.Location || 'Office', false));
   });
+  rows.forEach(applyEmScoreExclusions_);
   // summary row like the original: Master doer people only
   const ms = rows.filter(function (r) { return r.inMaster; });
   const tot = function (f) { return ms.reduce(function (s, r) { return s + (emNum_(r[f]) ? r[f] : 0); }, 0); };
@@ -737,6 +738,17 @@ function emLiveId_() {
 function emLiveInfo_() {
   const id = emLiveId_();
   return { id: id, url: id ? 'https://docs.google.com/spreadsheets/d/' + id + '/edit' : '', error: id ? getSetting_('EM_LIVE_ERROR', '') : '', at: getSetting_('EM_LIVE_AT', '') };
+}
+
+function applyEmScoreExclusions_(row) {
+  if (['ID-41', 'ID-42'].indexOf(String(row.empId)) < 0) return row;
+  ['final', 'clScore', 'fmsScore', 'fms', 'delAvg', 'wc', 'wot'].forEach(function (key) { row[key] = 'N/A'; });
+  ['sys', 'fmsSys'].forEach(function (key) {
+    Object.values(row[key] || {}).forEach(function (system) {
+      if (system && typeof system === 'object') system.wc = system.wot = system.score = 'N/A';
+    });
+  });
+  return row;
 }
 
 function api_emScore(token, key) {

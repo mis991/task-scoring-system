@@ -125,6 +125,8 @@ function readBody(req, limit) {
 }
 
 const EMP_FNS = new Set(['api_emp_get', 'api_emp_done']);
+const referenceFile = path.join(cfg.DATA_DIR, 'saved-em-reports.json');
+const references = fs.existsSync(referenceFile) ? JSON.parse(fs.readFileSync(referenceFile, 'utf8')) : {};
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
@@ -175,7 +177,12 @@ const server = http.createServer(async (req, res) => {
       if (!/^api_[A-Za-z0-9_]+$/.test(fn) || fn.endsWith('_') || !rt.has(fn)) return send(res, 404, 'application/json', JSON.stringify({ error: 'Unknown function ' + fn }));
       if (!EMP_FNS.has(fn) && !authorized(req)) return send(res, 401, 'application/json', JSON.stringify({ error: 'Login required — reload the page.' }));
       try {
-        const out = await run(fn, args);
+        let out = await run(fn, args);
+        const ref = fn === 'api_emScore' && references[args[1]];
+        if (ref && ref.period.from === out.period.from && ref.period.to === out.period.to) {
+          out = { ...ref, sheetUrl: out.sheetUrl, reference: true };
+          out.rows = out.rows.map(row => rt.ctx.applyEmScoreExclusions_(structuredClone(row)));
+        }
         return send(res, 200, 'application/json', JSON.stringify({ ok: true, result: out === undefined ? null : out }));
       } catch (e) {
         const msg = String((e && e.message) || e);
