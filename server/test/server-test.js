@@ -68,7 +68,7 @@ const err = async (p) => { try { await p; return 'no error'; } catch (e) { retur
   const port = 18000 + Math.floor(Math.random() * 1000);
   BASE = 'http://127.0.0.1:' + port;
   let srv = await startServer(port);
-  ok('server starts on an empty database and loads all data once', /Setup done/.test(srv.out) && /Delegation 3527/.test(srv.out), srv.out.slice(-600));
+  ok('server starts on an empty database and loads all data once', /Setup done/.test(srv.out) && /Delegation 3378/.test(srv.out), (/Setup done.*/.exec(srv.out) || [srv.out.slice(-600)])[0].slice(0, 200));
 
   // ---- pages
   const home = await (await fetch(BASE + '/')).text();
@@ -80,8 +80,8 @@ const err = async (p) => { try { await p; return 'no error'; } catch (e) { retur
   // ---- data
   const b = await rpc('api_bootstrap', 'open');
   const del = b.delegation || b.del || [];
-  ok('Delegation screen data loads (exact 3,527 rows checked by CLI status below)', Array.isArray(del) && del.length > 1000, del.length);
-  ok('all employees are there (51 + 10 Factory / Alco checklist people)', (b.employees || []).length === 61, (b.employees || []).length);
+  ok('Delegation screen data loads (exact 3,378 rows loaded; status by CLI status below)', Array.isArray(del) && del.length > 1000, del.length);
+  ok('all employees are there (61 minus the 3 removed: ID-13, ID-35, ID-39)', (b.employees || []).length === 58, (b.employees || []).length);
   const mg = (b.employees || []).find(e => /Mangesh/.test(e.name || e.Name));
   ok('old two-number mobile kept exactly', mg && (mg.phone || mg.Phone) === '9820078069 / 9820222206', mg);
 
@@ -164,7 +164,7 @@ const err = async (p) => { try { await p; return 'no error'; } catch (e) { retur
   const bfile = (/Backup written: (.*)/.exec(bk.stdout) || [])[1];
   ok('CLI backup writes a copy', bfile && fs.existsSync(bfile.trim()), bk.stdout + bk.stderr);
   const st = cli('status');
-  ok('CLI status shows integrity ok and the counts', /integrity: ok/.test(st.stdout) && /Delegation: 3553/.test(st.stdout), st.stdout);
+  ok('CLI status shows integrity ok and the counts', /integrity: ok/.test(st.stdout) && /Delegation: 3404/.test(st.stdout), st.stdout);
   srv = await startServer(port);
   auth.v = '';
   await rpc('api_addDelegation', 'open', { empId: 'ID-4', task: 'After backup', plannedDate: '2027-03-01' });

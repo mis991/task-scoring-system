@@ -31,7 +31,7 @@ const fms = (sys, empId, planned, done) => ({ Sys: sys, EmpID: empId, Ref: 'R-' 
 const run = (key, data, extra) => {
   const d = Object.assign({ cl: [], del: [], fms: [], adj: [], emps: [] }, data);
   const r = C.emCompute_(key, Object.assign({ today: TODAY, data: d, items: true }, extra || {}));
-  return { period: plain(r.period), row: e => plain(r.rows.find(x => x.empId === e)) };
+  return { period: plain(r.period), row: e => { const x = r.rows.find(y => y.empId === e); return x === undefined ? undefined : plain(x); } };
 };
 const cnt = s => [s.assigned, s.completed, s.onTime];
 
@@ -207,10 +207,10 @@ t('manual corrections: per system, only in periods that contain the date', () =>
   assert.strictEqual(wk.adj.length, 1);
 });
 
-t('Factory / ALCO checklists come from the app’s own Checklist rows', () => {
+t('Factory checklists come from the app’s own Checklist rows; removed people (ID-13, ID-35, ID-39) are left out', () => {
   const r = run('last', { cl: [cl('ID-28', '2026-11-24', '2026-11-24 22:00'), cl('ID-35', '2026-11-24', '')] });
   assert.deepStrictEqual([r.row('ID-28').location, r.row('ID-28').final], ['Factory', 0]);
-  assert.deepStrictEqual([r.row('ID-35').location, r.row('ID-35').final], ['Alco - Factory', -50]);
+  assert.strictEqual(r.row('ID-35'), undefined);
 });
 
 t('systems that apply to each person (blank columns for the others)', () => {
