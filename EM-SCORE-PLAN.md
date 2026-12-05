@@ -296,3 +296,4 @@ The step lists are copied exactly from the current scoring sheets, so the same s
   - every location
   - both checklists (ZV + ALCO)
   - all on time, nothing done, delayed
+- **Fix 3: AI Automation is scored like Office (decided 5 Dec 2026).** The checklist counts 80% and Delegation 20%. The N/A blanking of ID-41 / ID-42 is removed (`EM_HIDDEN` is empty). Only the location Delegation is scored on Delegation alone.

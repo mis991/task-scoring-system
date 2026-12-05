@@ -1394,7 +1394,7 @@ const emFinalC = (x, ed) => {
   const isN = v => typeof v === 'number' && isFinite(v);
   const one = k => { const s = ed[k] || x.sys[k]; const a = ed[k] ? s.a : s.assigned; return s && a ? (s.wc + (s.wot === 'N/A' ? 0 : s.wot)) / 2 : 'N/A'; };
   const d = one('del');
-  if (x.location === 'Delegation' || x.location === 'AI Automation') return isN(d) ? emR2(d) : 'N/A';
+  if (x.location === 'Delegation') return isN(d) ? emR2(d) : 'N/A';
   const avg = a => { a = a.filter(isN); return a.length ? a.reduce((s, v) => s + v, 0) / a.length : 'N/A'; };
   const parts = [one('cl'), avg(['d2c', 'hiring', 'firing'].map(one))].filter(isN);
   const fms = parts.length ? parts.reduce((s, v) => s + v, 0) / parts.length : 'N/A';

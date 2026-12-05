@@ -147,7 +147,7 @@ t('rounding happens once: average of unrounded system scores', () => {
   assert.strictEqual(r.row('ID-9').final, -16.67);
 });
 
-t('only one part → that part; Delegation / AI Automation locations → Delegation only; nothing → N/A', () => {
+t('only one part → that part; Delegation location → Delegation only; nothing → N/A', () => {
   const r = run('last', {
     del: [del('ID-1', '2026-11-24', '2026-11-24 10:00'), del('ID-43', '2026-11-24', '')],
     cl: [cl('ID-43', '2026-11-24', '2026-11-24 10:00')],   // checklist of a "Delegation" person: ignored
@@ -325,13 +325,17 @@ t('case: one system only → that system is the score', () => {
   assert.strictEqual(run('last', { fms: D2C2('ID-25') }).row('ID-25').final, -25);      // FMS only
   assert.strictEqual(run('last', {}).row('ID-1').final, 'N/A');                         // nothing due
 });
-t('case: location Delegation / AI Automation → Delegation only (a checklist task is ignored)', () => {
+t('case: location Delegation → Delegation only (a checklist task is ignored) · AI Automation → scored like Office', () => {
   const emps = [{ EmpID: 'ID-90', Name: 'AI person', Location: 'AI Automation', Active: true }];
   const r = run('last', { cl: CL4('ID-46').concat(CL4('ID-90')), del: DEL2('ID-46').concat(DEL2('ID-90')), emps });
-  [['ID-46', 'Delegation'], ['ID-90', 'AI Automation']].forEach(([e, loc]) => {
-    const x = r.row(e);
-    assert.deepStrictEqual([x.location, x.final, x.clScore, x.assigned, x.pending], [loc, -25, 'N/A', 2, 1]);
-  });
+  const d = r.row('ID-46');
+  assert.deepStrictEqual([d.location, d.final, d.clScore, d.assigned, d.pending], ['Delegation', -25, 'N/A', 2, 1]);
+  assert.deepStrictEqual(pick(r.row('ID-90')), { final: -28.33, cl: -29.17, fms: 'N/A', part80: -29.17, del: -25, tasks: [6, 3, 1, 2] });
+});
+t('case: Saransh / Mehtab (ID-41, ID-42, AI Automation) are scored: checklist 80% + delegation 20%', () => {
+  const r = run('last', { cl: CL4('ID-41').concat([cl('ID-42', '2026-11-24', '2026-11-24 10:00')]), del: DEL2('ID-41') });
+  assert.deepStrictEqual(pick(r.row('ID-41')), { final: -28.33, cl: -29.17, fms: 'N/A', part80: -29.17, del: -25, tasks: [6, 3, 1, 2] });
+  assert.deepStrictEqual([r.row('ID-42').final, r.row('ID-42').icon], [0, '✓']);
 });
 t('case: person in BOTH checklists (ZV + ALCO) → one checklist score, no second row', () => {
   // ZV: 2 on time · ALCO (ID-38 = Riyaz Shaikh (Alco Office)): 1 late, 1 not done → together = CL4
