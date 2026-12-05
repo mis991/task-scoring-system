@@ -283,3 +283,17 @@ The step lists are copied exactly from the current scoring sheets, so the same s
 - When one is added:
   - Google Sheet based → one `FMS_SOURCES` entry.
   - App database based (Lovable / Emergent) → needs a read API from that app first.
+
+### EM Score audit (5 Dec 2026)
+- **How it was checked:** an independent recalculation, written separately from `Scoring.gs` and reading the raw database cells, was compared with the app for every person.
+  - Data: a copy of the live database.
+  - Periods: 4 periods × 7 "today" dates, 1,596 person-periods.
+  - Result: 0 differences after the two fixes below. The script and its results stay off GitHub (they contain people's scores).
+- **Fix 1: one person in both checklists.** The ALCO Office checklist IDs (ID-36 to ID-40) count under the person's main ID (`EM_SAME_PERSON`). This gives one checklist score from both checklists, and the ALCO IDs have no EM rows of their own. Old vs New gives the reason "merged".
+- **Fix 2: the final score is rounded once.** Delegation was rounded before the 20% weight, so the final could be 0.01 off and differ from the Edit preview.
+- **Tests:** `em-test` now has one hand-worked test per case:
+  - every combination of Checklist / FMS / Delegation
+  - every location
+  - both checklists (ZV + ALCO)
+  - all on time, nothing done, delayed
+- **Fix 3: AI Automation is scored like Office (decided 5 Dec 2026).** The checklist counts 80% and Delegation 20%. The N/A blanking of ID-41 / ID-42 is removed (`EM_HIDDEN` is empty). Only the location Delegation is scored on Delegation alone.
