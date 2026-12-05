@@ -2,6 +2,8 @@
 
 One web app for **Delegation** (one-time tasks) and the **PC Checklist** (recurring tasks), with automatic email reminders from **pc.zvsteels@gmail.com**, proof upload, exact completion dates, and data kept ready for scoring later (no scoring sheet is connected or changed).
 
+**Live:** https://tasks.srv2190301.hstgr.cloud on the Hostinger VPS (sign-in required). See `server/deploy/hostinger/README.md` for how it runs and how to update it, and the status note at the top of `EM-SCORE-PLAN.md` and its section 7 for the EM Score status and the open items.
+
 ---
 
 ## 0. Own server version (VPS · Node.js + SQLite) — same app, same data, same formulas
