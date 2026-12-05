@@ -271,6 +271,98 @@ const cmp = (data, change, extra) => {
 const step = (sys, empId, no, sheetPlanned, planned, done) => Object.assign(fms(sys, empId, planned, done), { StepNo: no, SheetPlanned: D(sheetPlanned) });
 const why = x => [x.status, x.reasons, x.unexplained];
 
+/* ---------- every combination of systems, every location (hand-worked numbers, Last Week 23–28 Nov) ----------
+ * Building blocks:
+ *   CL4  = 4 checklist tasks: 2 on time, 1 done a day late, 1 not done → WC −25 · WOT −33.33 · score −29.165
+ *   DEL2 = 2 delegation tasks: 1 on time, 1 not done                    → WC −50 · WOT 0      · score −25
+ *   D2C2 = 2 D2C steps: 1 on time, 1 late                               → WC 0   · WOT −50    · score −25
+ *   HIR1 = 1 hiring step, not done                                      → WC −100 · WOT N/A   · score −50
+ *   FIR1 = 1 firing step, on time                                       → 0
+ */
+const CL4 = e => [cl(e, '2026-11-23', '2026-11-23 10:00'), cl(e, '2026-11-24', '2026-11-24 11:00'), cl(e, '2026-11-25', '2026-11-26 09:00'), cl(e, '2026-11-26', '')];
+const DEL2 = e => [del(e, '2026-11-24', '2026-11-24 15:00'), del(e, '2026-11-25', '')];
+const D2C2 = e => [fms('d2c', e, '2026-11-24 19:00', '2026-11-24 12:00'), fms('d2c', e, '2026-11-25 19:00', '2026-11-26 10:00')];
+const HIR1 = e => [fms('hiring', e, '2026-11-24 18:00', '')];
+const FIR1 = e => [fms('firing', e, '2026-11-25 18:00', '2026-11-25 09:00')];
+const pick = x => ({ final: x.final, cl: x.clScore, fms: x.fmsScore, part80: x.fms, del: x.delAvg, tasks: [x.assigned, x.onTime, x.delayed, x.pending] });
+
+t('case: Checklist + Delegation (Office) → Checklist 80% + Delegation 20%', () => {
+  const x = run('last', { cl: CL4('ID-1'), del: DEL2('ID-1') }).row('ID-1');
+  // −29.165 × 0.8 + −25 × 0.2 = −23.332 − 5 = −28.332
+  assert.deepStrictEqual(pick(x), { final: -28.33, cl: -29.17, fms: 'N/A', part80: -29.17, del: -25, tasks: [6, 3, 1, 2] });
+});
+t('case: Checklist + Delegation (Factory) → same rule', () => {
+  const x = run('last', { cl: CL4('ID-28'), del: DEL2('ID-28') }).row('ID-28');
+  assert.deepStrictEqual([x.location, x.final, x.assigned], ['Factory', -28.33, 6]);
+});
+t('case: Checklist + FMS + Delegation → Checklist 40% + FMS 40% + Delegation 20%', () => {
+  const x = run('last', { cl: CL4('ID-9'), del: DEL2('ID-9'), fms: HIR1('ID-9') }).row('ID-9');
+  // 80% part = (−29.165 + −50) ÷ 2 = −39.5825 → final −39.5825 × 0.8 − 5 = −36.666
+  assert.deepStrictEqual(pick(x), { final: -36.67, cl: -29.17, fms: -50, part80: -39.58, del: -25, tasks: [7, 3, 1, 3] });
+});
+t('case: Checklist + two FMS + Delegation → FMS = average of the two FMS', () => {
+  const x = run('last', { cl: CL4('ID-9'), del: DEL2('ID-9'), fms: HIR1('ID-9').concat(FIR1('ID-9')) }).row('ID-9');
+  // FMS = (−50 + 0) ÷ 2 = −25 · 80% part = (−29.165 − 25) ÷ 2 = −27.0825 → −21.666 − 5 = −26.666
+  assert.deepStrictEqual(pick(x), { final: -26.67, cl: -29.17, fms: -25, part80: -27.08, del: -25, tasks: [8, 4, 1, 3] });
+});
+t('case: FMS + Delegation (D2C, no checklist) → FMS 80% + Delegation 20%', () => {
+  const x = run('last', { del: DEL2('ID-25'), fms: D2C2('ID-25') }).row('ID-25');
+  // −25 × 0.8 − 25 × 0.2 = −25
+  assert.deepStrictEqual(pick(x), { final: -25, cl: 'N/A', fms: -25, part80: -25, del: -25, tasks: [4, 2, 1, 1] });
+});
+t('case: two FMS + Delegation (Hiring + Firing doer, no checklist task)', () => {
+  const x = run('last', { del: DEL2('ID-9'), fms: HIR1('ID-9').concat(FIR1('ID-9')) }).row('ID-9');
+  assert.deepStrictEqual(pick(x), { final: -25, cl: 'N/A', fms: -25, part80: -25, del: -25, tasks: [4, 2, 0, 2] });
+});
+t('case: Checklist + FMS, no Delegation → 50 / 50', () => {
+  const x = run('last', { cl: CL4('ID-9'), fms: D2C2('ID-9') }).row('ID-9');
+  // (−29.165 − 25) ÷ 2 = −27.0825
+  assert.deepStrictEqual(pick(x), { final: -27.08, cl: -29.17, fms: -25, part80: -27.08, del: 'N/A', tasks: [6, 3, 2, 1] });
+});
+t('case: one system only → that system is the score', () => {
+  assert.strictEqual(run('last', { cl: CL4('ID-1') }).row('ID-1').final, -29.17);       // checklist only
+  assert.strictEqual(run('last', { del: DEL2('ID-1') }).row('ID-1').final, -25);        // delegation only
+  assert.strictEqual(run('last', { fms: D2C2('ID-25') }).row('ID-25').final, -25);      // FMS only
+  assert.strictEqual(run('last', {}).row('ID-1').final, 'N/A');                         // nothing due
+});
+t('case: location Delegation / AI Automation → Delegation only (a checklist task is ignored)', () => {
+  const emps = [{ EmpID: 'ID-90', Name: 'AI person', Location: 'AI Automation', Active: true }];
+  const r = run('last', { cl: CL4('ID-46').concat(CL4('ID-90')), del: DEL2('ID-46').concat(DEL2('ID-90')), emps });
+  [['ID-46', 'Delegation'], ['ID-90', 'AI Automation']].forEach(([e, loc]) => {
+    const x = r.row(e);
+    assert.deepStrictEqual([x.location, x.final, x.clScore, x.assigned, x.pending], [loc, -25, 'N/A', 2, 1]);
+  });
+});
+t('case: person in BOTH checklists (ZV + ALCO) → one checklist score, no second row', () => {
+  // ZV: 2 on time · ALCO (ID-38 = Riyaz Shaikh (Alco Office)): 1 late, 1 not done → together = CL4
+  const both = [cl('ID-10', '2026-11-23', '2026-11-23 10:00'), cl('ID-10', '2026-11-24', '2026-11-24 11:00'), cl('ID-38', '2026-11-25', '2026-11-26 09:00'), cl('ID-38', '2026-11-26', '')];
+  const r = run('last', { cl: both, del: DEL2('ID-10') });
+  assert.deepStrictEqual(pick(r.row('ID-10')), { final: -28.33, cl: -29.17, fms: 'N/A', part80: -29.17, del: -25, tasks: [6, 3, 1, 2] });
+  assert.deepStrictEqual(cnt(r.row('ID-10').sys.cl), [4, 3, 2]);
+  assert.strictEqual(r.row('ID-38'), undefined);
+  [['ID-36', 'ID-6'], ['ID-37', 'ID-9'], ['ID-40', 'ID-23']].forEach(([alco, main]) => {
+    const z = run('last', { cl: [cl(alco, '2026-11-24', '')] });
+    assert.deepStrictEqual([cnt(z.row(main).sys.cl), z.row(alco)], [[1, 0, 0], undefined]);
+  });
+});
+t('case: everything on time → 0 · nothing done → −50 per system · delayed and pending both lower the score', () => {
+  const ok = run('last', { cl: [cl('ID-1', '2026-11-24', '2026-11-24 10:00')], del: [del('ID-1', '2026-11-24', '2026-11-24 12:00')] }).row('ID-1');
+  assert.deepStrictEqual([ok.final, ok.icon], [0, '✓']);
+  const none = run('last', { cl: [cl('ID-1', '2026-11-24', '')], del: [del('ID-1', '2026-11-24', '')] }).row('ID-1');
+  assert.deepStrictEqual([none.final, none.icon, none.pending], [-50, '✗', 2]);
+  const late = run('last', { cl: [cl('ID-1', '2026-11-24', '2026-11-24 10:00'), cl('ID-1', '2026-11-25', '2026-11-27 10:00')] }).row('ID-1');
+  assert.deepStrictEqual([late.final, late.delayed], [-25, 1]);   // WC 0 · WOT −50
+});
+t('case: final is rounded once (Delegation not pre-rounded) — same as the Edit preview', () => {
+  // 80% part −2.38875, Delegation −36.365 (shown −36.37):
+  // −2.38875 × 0.8 − 36.365 × 0.2 = −9.184 → −9.18 (rounding Delegation first gave −9.19)
+  const d = [];
+  for (let i = 0; i < 11; i++) d.push(del('ID-1', '2026-11-2' + (3 + (i % 5)), i < 3 ? '2026-11-23 09:00' : ''));
+  const x = run('last', { del: d }).row('ID-1');
+  assert.deepStrictEqual([x.delAvg, x.final], [-36.37, -36.37]);
+  assert.strictEqual(C.emFinal_(-2.38875, -36.365, 'Office'), -9.18);   // −1.911 − 7.273 = −9.184
+});
+
 t('Old vs New: identical numbers → same for everyone', () => {
   const c = cmp({ cl: [cl('ID-2', '2026-11-24', '2026-11-24 10:00')], del: [del('ID-1', '2026-11-24', '')] });
   assert.deepStrictEqual(c.r.summary.unexplained + c.r.summary.explained, 0);

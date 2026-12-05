@@ -102,6 +102,14 @@ const EM_MASTER = [
 /** Names in the app that are written differently in Master doer (app checklist name → Master EmpID). */
 const EM_ALIAS = { 'zrl sir': 'ID-46' };
 
+/**
+ * One person in both checklists (ZV and ALCO): the ALCO Office checklist rows carry a second ID ("… (Alco Office)").
+ * EM Score counts them under the person's main ID, so both checklists make ONE checklist score (decided 5 Dec 2026).
+ * The second ID gets no EM row of its own.
+ */
+const EM_SAME_PERSON = { 'ID-36': 'ID-6', 'ID-37': 'ID-9', 'ID-38': 'ID-10', 'ID-39': 'ID-13', 'ID-40': 'ID-23' };
+function emPersonId_(id) { id = String(id); return EM_SAME_PERSON[id] || id; }
+
 const emKey_ = function (s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); };
 
 /**
@@ -211,10 +219,8 @@ function emFmsOnly_(loc, stats) {
  * Checklist score and the FMS score, so: all three → 40 / 40 / 20 · Checklist + Delegation → 80 / 20 · FMS + Delegation → 80 / 20 ·
  * Checklist + FMS → 50 / 50 · one part → that part. Location Delegation / AI Automation → Delegation only.
  */
-function emFinal_(fms, del, loc) {
-  if (emNoFms_(loc)) return del;
-  if (fms === 'N/A' && del === 'N/A') return 'N/A';
-  if (fms === 'N/A') return del;
+function emFinal_(fms, del, loc) {   // fms and del NOT rounded; the final is rounded once (same as the Edit preview)
+  if (emNoFms_(loc) || fms === 'N/A') return emNum_(del) ? emRound_(del) : 'N/A';
   if (del === 'N/A') return emRound_(fms);
   return emRound_(fms * EM_WEIGHT.CL + del * EM_WEIGHT.DEL);
 }
@@ -260,6 +266,7 @@ const EM_REASONS = {
   holiday: 'D2C step moved off an app holiday that the old D2C list did not have',
   checklist: 'Factory / ALCO checklist now counted from the app (old: their own sheet)',
   stopped: 'Checklist task marked red (stopped) in the old Task List: no longer counted',
+  merged: 'ZV and ALCO checklists of one person counted together (old: two separate rows)',
   doneOnTime: '"Tasks Completed" = done on time for every system (the old D2C column counted every step done)',
   stale: 'The old dashboard had not been updated for this week',
   oldOnly: 'Not in the new EM Score',
@@ -388,8 +395,10 @@ function emCompare_(old, opts) {
   (data.cl || []).forEach(function (c) {
     if (c.DeletedReason !== CL_STOPPED_REASON) return;
     const due = String(c.DueDay || (c.Planned instanceof Date ? ymd_(c.Planned) : ''));
-    if (due >= P.from && due <= P.to) stoppedIn[String(c.EmpID)] = true;
+    if (due >= P.from && due <= P.to) stoppedIn[emPersonId_(c.EmpID)] = true;
   });
+  const hasAlco = {};   // main IDs that also have an ALCO checklist ID (EM_SAME_PERSON)
+  Object.keys(EM_SAME_PERSON).forEach(function (k) { hasAlco[EM_SAME_PERSON[k]] = true; });
   const out = [], seen = {};
   const pair = function (x, k) { return (x.systems || []).indexOf(k) < 0 ? ['', ''] : [x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot]; };
   r.rows.forEach(function (x) {
@@ -411,7 +420,7 @@ function emCompare_(old, opts) {
     const dC = add('Tasks Completed', z(o.completed), z(x.oldCompleted));
     /** Expected reasons a system of this person can differ (none → unexplained). */
     const why = function (k) {
-      if (k === 'cl') { const src = EM_LOC_SRC[x.location]; return (src ? [staleKey[src] ? 'stale' : 'checklist'] : []).concat(stoppedIn[x.empId] ? ['stopped'] : []); }
+      if (k === 'cl') { const src = EM_LOC_SRC[x.location]; return (src ? [staleKey[src] ? 'stale' : 'checklist'] : []).concat(stoppedIn[x.empId] ? ['stopped'] : []).concat(hasAlco[x.empId] ? ['merged'] : []); }
       if (staleKey[k]) return ['stale'];
       if (k === 'd2c') return (fx.d2cMonday ? ['d2cFirst'] : []).concat(fx.holidayMoved ? ['holiday'] : []);
       return (k === 'hiring' && fx.sundayHiring) || (k === 'firing' && fx.sundayFiring) ? ['sunday'] : [];
@@ -445,7 +454,7 @@ function emCompare_(old, opts) {
   Object.keys(old.rows).forEach(function (id) {
     if (seen[id]) return;
     const o = old.rows[id];
-    out.push({ empId: id, name: o.name, location: o.location, status: emNum_(o.final) ? 'explained' : 'same', reasons: emNum_(o.final) ? ['oldOnly'] : [], unexplained: [], oldFinal: o.final, newFinal: '', fields: [] });
+    out.push({ empId: id, name: o.name, location: o.location, status: emNum_(o.final) ? 'explained' : 'same', reasons: emNum_(o.final) ? [EM_SAME_PERSON[id] ? 'merged' : 'oldOnly'] : [], unexplained: [], oldFinal: o.final, newFinal: '', fields: [] });
   });
   const count = function (st) { return out.filter(function (y) { return y.status === st; }).length; };
   return { period: P, oldAt: old.at, oldFrom: old.from, stale: old.stale || [], rows: out, reasonLabels: EM_REASONS,
@@ -506,7 +515,7 @@ function emCompute_(key, opts) {
     const doneYmd = doneAt ? ymd_(doneAt) : '';
     const isDone = !!doneYmd && doneYmd < P.cut;
     if (due >= today && !isDone) return;           // due today / later and not done yet → not counted yet
-    const x = T(String(empId));
+    const x = T(emPersonId_(empId));
     const n = x[sys]; n.a++;
     let st = shifted ? 'Week shifted' : 'Pending';
     if (isDone) {
@@ -548,7 +557,7 @@ function emCompute_(key, opts) {
   const adjTo = P.key === 'last' ? addDays_(P.from, 6) : P.to;   // Last Week is scored Mon–Sat, but a correction dated on its Sunday still belongs to it
   data.adj.forEach(function (a) {
     if (a.date < P.from || a.date > adjTo) return;
-    (adjBy[a.empId] = adjBy[a.empId] || []).push(a);
+    (adjBy[emPersonId_(a.empId)] = adjBy[emPersonId_(a.empId)] || []).push(a);
   });
 
   const emps = data.emps, byId = {};
@@ -591,17 +600,17 @@ function emCompute_(key, opts) {
     });
     return {
       empId: id, name: name, location: loc || '', inMaster: inMaster, hasPerson: !!byId[id],
-      fms: emNum_(fmsRaw) ? emRound_(fmsRaw) : fmsRaw, delAvg: delAvg, final: emFinal_(fmsRaw, delAvg, loc),
+      fms: emNum_(fmsRaw) ? emRound_(fmsRaw) : fmsRaw, delAvg: delAvg, final: emFinal_(fmsRaw, emSysScore_(st.del), loc),
       clScore: emNum_(clRaw) ? emRound_(clRaw) : clRaw, fmsScore: emNum_(fmsOnly) ? emRound_(fmsOnly) : fmsOnly,
       assigned: tA, completed: tC, onTime: tT, delayed: tC - tT, pending: tA - tC, icon: emIcon_(tA, tT), oldAssigned: I, oldCompleted: J, wc: wc, wot: wot,
       sys: st, fmsSys: fmsSys, systems: systems, cl: st.cl, del: st.del, other: other, raw: n, adj: adj,
       items: opts.items ? x.items.sort(function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : 0; }) : undefined,
     };
   };
-  EM_MASTER.forEach(function (m) { if (removedEmployee_(m[0])) return; seen[m[0]] = 1; rows.push(make(m[0], m[1], (byId[m[0]] && byId[m[0]].Location) || m[2], true)); });
+  EM_MASTER.forEach(function (m) { if (removedEmployee_(m[0]) || EM_SAME_PERSON[m[0]]) return; seen[m[0]] = 1; rows.push(make(m[0], m[1], (byId[m[0]] && byId[m[0]].Location) || m[2], true)); });
   emps.forEach(function (e) {
     const id = String(e.EmpID);
-    if (seen[id]) return;
+    if (seen[id] || EM_SAME_PERSON[id]) return;
     seen[id] = 1;
     rows.push(make(id, e.Name, e.Location || 'Office', false));
   });
