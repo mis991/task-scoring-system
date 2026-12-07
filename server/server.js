@@ -69,6 +69,7 @@ function pump() {
 
 /* ---------------- pages ---------------- */
 const readSrc = f => fs.readFileSync(path.join(cfg.SRC_DIR, f), 'utf8');
+const google = require('./google');
 const CLIENT_SHIM = fs.readFileSync(path.join(__dirname, 'client-shim.js'), 'utf8');
 const jsStr = v => JSON.stringify(String(v)).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 function render(file, vars, title) {
@@ -223,7 +224,7 @@ async function job(name, fn) {
   try { const t0 = Date.now(); await run(fn, []); log('info', name + ' done in ' + (Date.now() - t0) + ' ms'); }
   catch (e) { log('error', name + ' failed: ' + ((e && e.stack) || e)); }
 }
-let lastQueue = 0, ticking = false;
+let lastQueue = 0, ticking = false, lastReads = null;
 async function tick() {
   if (ticking) return; ticking = true;
   try {
@@ -236,7 +237,14 @@ async function tick() {
     const hour = Number(getP('REMINDER_HOUR') || 9);
     if (n.hour >= hour && n.hour < 21 && getP('SRV_DAILY_DAY') !== n.day) { setP('SRV_DAILY_DAY', n.day); await job('dailyJob', 'dailyJob'); }
     // every 10 minutes: queued emails + EM Score refresh
-    if (Date.now() - lastQueue >= 10 * 60000) { lastQueue = Date.now(); await job('queueJob', 'queueJob'); }
+    // The Google reads of the last run (FMS sheets) are fetched first, in the background, so the job itself is quick and
+    // "mark done" and the other calls are not kept waiting behind it.
+    if (Date.now() - lastQueue >= 10 * 60000) {
+      lastQueue = Date.now();
+      try { await google.prefetch(lastReads); } catch (e) { log('warn', 'prefetch: ' + e.message); }
+      google.record(true);
+      try { await job('queueJob', 'queueJob'); } finally { const r = google.record(false); if (r && r.size) lastReads = r; }
+    }
   } finally { ticking = false; }
 }
 

@@ -76,6 +76,7 @@ function completeDelegation_(taskId, by, remarks, proof, mustBeEmpId) {
   if (!row) throw new Error('Task not found.');
   let t = getObj_(SHEET.DEL, row);
   if (mustBeEmpId && String(t.EmpID) !== String(mustBeEmpId)) throw new Error('This task is not assigned to you.');
+  if (t.Status === 'Completed') return delToClient_(t);   // a second click (the first one was slow) → already done, no error
   if (t.Status !== 'Pending') throw new Error('This task is already ' + t.Status + '.');
   const proofFile = proof ? saveProof_(proof, 'DEL-' + taskId, t.Name) : null;
 
@@ -84,6 +85,7 @@ function completeDelegation_(taskId, by, remarks, proof, mustBeEmpId) {
     t = getObj_(SHEET.DEL, row);
     if (t.Status !== 'Pending') {
       if (proofFile) proofFile.setTrashed(true);
+      if (t.Status === 'Completed') return delToClient_(t);
       throw new Error('This task was already marked ' + t.Status + '.');
     }
     const now = new Date();
