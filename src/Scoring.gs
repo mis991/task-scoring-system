@@ -614,7 +614,7 @@ function emCompute_(key, opts) {
   EM_MASTER.forEach(function (m) { if (removedEmployee_(m[0]) || EM_SAME_PERSON[m[0]]) return; seen[m[0]] = 1; rows.push(make(m[0], m[1], (byId[m[0]] && byId[m[0]].Location) || m[2], true)); });
   emps.forEach(function (e) {
     const id = String(e.EmpID);
-    if (seen[id] || EM_SAME_PERSON[id]) return;
+    if (removedEmployee_(id) || seen[id] || EM_SAME_PERSON[id]) return;
     seen[id] = 1;
     rows.push(make(id, e.Name, e.Location || 'Office', false));
   });

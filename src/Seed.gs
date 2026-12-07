@@ -40,6 +40,8 @@ function seedPlan_(today) {
   oldDelegationMissingPeople_(employees).forEach(function (e) { employees.push(e); });
   // same EmpID + Location as the original EM Scoring "Master doer" list (so scores line up 1:1)
   emAssignIds_(employees).forEach(function (n) { notes.push(n); });
+  // The restored Delegation rows need an owner, but do not opt that owner back into new work or reminders.
+  employees.forEach(function (e) { if (e.EmpID === 'ID-35') e.Active = false; });
 
   const schedules = SEED_TASKS.map(function (t, i) {
     const emp = byName[clean(t[0]).toLowerCase()];

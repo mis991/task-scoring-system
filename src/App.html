@@ -1042,7 +1042,8 @@ function openScheduleModal(id) {
 
 VIEWS['cl/schedules'] = el => {
   const F = lkFilters('rt');
-  const checkN = S.data.schedules.filter(s => !s.deleted && !s.ended && /CHECK/.test(s.notes)).length;
+  const schedules = S.data.schedules.filter(s => s.company === company);
+  const checkN = schedules.filter(s => !s.deleted && !s.ended && /CHECK/.test(s.notes)).length;
   el.innerHTML = `<div class="card checklist-card">
     <div class="lk-title">Recurring Tasks</div>
     ${checkN ? `<div class="note">${ic('alert', 'sm')}<span>${checkN} task(s) are marked <b>Please check</b> — their old frequency code was unusual. Open them with Edit and confirm the day.</span></div>` : ''}
@@ -1051,7 +1052,7 @@ VIEWS['cl/schedules'] = el => {
     <div id="scht"></div></div>`;
   const draw = () => {
     const delMode = S.f.schShow === 'deleted';
-    const list = S.data.schedules.filter(s => (delMode ? s.deleted : !s.deleted && !s.ended) && (!S.f.schFreq || s.freq === S.f.schFreq) && (!S.f.schName || clName(s.empId, s.name) === S.f.schName) && (!S.f.schDept || s.dept === S.f.schDept) && has(s.task + ' ' + personHay(s.empId, s.name), S.f.schQ))
+    const list = schedules.filter(s => (delMode ? s.deleted : !s.deleted && !s.ended) && (!S.f.schFreq || s.freq === S.f.schFreq) && (!S.f.schName || clName(s.empId, s.name) === S.f.schName) && (!S.f.schDept || s.dept === S.f.schDept) && has(s.task + ' ' + personHay(s.empId, s.name), S.f.schQ))
       .sort((a, b) => clName(a.empId).localeCompare(clName(b.empId)) || a.task.localeCompare(b.task));
     $('#scht').innerHTML = list.length ? `<div style="overflow-x:auto"><table class="tbl lk"><thead><tr><th></th><th>Name</th><th>Department</th><th>Freq</th><th>Task</th><th>Repeats</th><th>Next Due</th><th></th></tr></thead><tbody>${list.map((s, i) => `
       <tr style="${s.active ? '' : 'opacity:.5'}"><td class="idx">${i + 1}.</td><td data-l="Name" class="nm">${esc(clName(s.empId, s.name))}</td><td data-l="Department">${esc(s.dept)}</td><td data-l="Freq">${esc(s.freq)}</td>

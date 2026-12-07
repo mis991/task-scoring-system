@@ -386,7 +386,15 @@ function sh_(name) {
   return s;
 }
 
-function removedEmployee_(id) { return ['ID-13', 'ID-35', 'ID-39'].indexOf(String(id)) >= 0; }
+function removedEmployee_(id, sheet, record) {
+  id = String(id);
+  // Vijay's Delegation and ALCO records retain his original ID. His EM exclusion still applies.
+  if (id === 'ID-35') {
+    if (sheet === SHEET.EMP || sheet === SHEET.DEL) return false;
+    if ((sheet === SHEET.SCH || sheet === SHEET.CL) && /^ALCO-/.test(record.ScheduleID)) return false;
+  }
+  return ['ID-13', 'ID-35', 'ID-39'].indexOf(id) >= 0;
+}
 function readAll_(name) {
   const s = sh_(name);
   const cols = COLS[name];
@@ -398,7 +406,7 @@ function readAll_(name) {
     if (vals[i][0] === '' || vals[i][0] === null) continue;
     const o = { _row: i + 2 };
     for (let j = 0; j < cols.length; j++) o[cols[j]] = vals[i][j];
-    if (!removedEmployee_(o.EmpID)) out.push(o);
+    if (!removedEmployee_(o.EmpID, name, o)) out.push(o);
   }
   return out;
 }
@@ -408,7 +416,7 @@ function rowFromObj_(name, obj) {
 }
 
 function appendRows_(name, objs) {
-  objs = objs.filter(function (obj) { return !removedEmployee_(obj.EmpID); });
+  objs = objs.filter(function (obj) { return !removedEmployee_(obj.EmpID, name, obj); });
   if (!objs.length) return;
   const s = sh_(name);
   const rows = objs.map(function (o) { return rowFromObj_(name, o); });
@@ -761,7 +769,11 @@ function api_bootstrap(token) {
       return c.Status === 'Pending' || c.Status === 'Completed' || ((c.Status === 'Not Done' || c.Status === 'Cancelled') && String(c.DueDay) >= cutoffCl) ||
         (c.Status === 'Cancelled' && c.DeletedAt && ymd_(c.DeletedAt) >= cutoffCl);
     }).map(function (c) { const o = clToClient_(c); o.company = alcoSchedules[c.ScheduleID] || /^ALCO-/.test(c.ScheduleID) ? 'Alco' : 'ZV'; o.mail = byRef[String(c['Task ID'])] || {}; return o; }),
-    schedules: readAll_(SHEET.SCH).map(function (s) { return schToClient_(s, hol, today); }),
+    schedules: readAll_(SHEET.SCH).map(function (s) {
+      const o = schToClient_(s, hol, today);
+      o.company = alcoSchedules[s.ScheduleID] || /^ALCO-/.test(s.ScheduleID) ? 'Alco' : 'ZV';
+      return o;
+    }),
     mail: {
       quota: MailApp.getRemainingDailyQuota(),
       queued: q.filter(function (x) { return x.Status === 'Queued'; }).length,

@@ -6,7 +6,7 @@
  * SEED_DEL: [old Task ID, person index, task, First Date, Latest Revision (= planned), P|C|W, revised-from row or -1,
  *            old Name cell exactly (with number), Revision 1, Revision 2, Total Revisions]
  */
-const SEED_DEL_AS_OF = "2026-12-03";   // the old sheet as it was on this day
+const SEED_DEL_AS_OF = "2026-12-07";   // the old sheet as it was on this day
 const SEED_DEL_DOERS = [
   ["Abdul Rehman", "9221448407", "abdul.zvsteels@gmail.com"],
   ["Avishkar Saigaonkar", "8552966955", "avishkar@zvsteels.com"],
@@ -3357,7 +3357,7 @@ const SEED_DEL = [
   ["aohlylt", 28, "Fire room door painting", "2026-11-21", "2026-11-21", "W", 3232, "Vijay Patil - 7756862306", "", "", "2"],
   ["2om8tl0", 28, "Marble procurement for inspection table", "2026-11-21", "2026-11-21", "W", 3234, "Vijay Patil - 7756862306", "", "", "2"],
   ["6u55897", 28, "Make wooden box for cutters storage", "2026-11-21", "2026-11-21", "W", 3235, "Vijay Patil - 7756862306", "", "", "2"],
-  ["bpu7lgk", 28, "Tong for coil lifting", "2026-11-30", "2026-11-30", "P", 3241, "Vijay Patil - 7756862306", "", "", "0"],
+  ["bpu7lgk", 28, "Tong for coil lifting", "2026-11-30", "2026-11-30", "C", 3241, "Vijay Patil - 7756862306", "", "", "0"],
   ["98j3n3b", 31, "Complete 100% of ERP entries online at ALCO LLP", "2026-11-15", "2026-11-15", "W", -1, "Nitin Choudhary - 7045846963", "", "", "2"],
   ["0cwwkai", 31, "Start implementing barcode stickers at both plants", "2026-11-25", "2026-11-25", "C", -1, "Nitin Choudhary - 7045846963", "", "", "0"],
   ["gp23gvw", 31, "Initiate barcode-based dispatch operations to ensure accurate material identification and tracking", "2026-12-10", "2026-12-10", "P", -1, "Nitin Choudhary - 7045846963", "", "", "0"],
@@ -3531,7 +3531,7 @@ const SEED_DEL = [
   ["m6cnmft", 28, "Bending machine manufacturing to bend sheets required in metal packing", "2026-11-30", "2026-11-30", "P", 3274, "Vijay Patil - 7756862306", "", "", "0"],
   ["jsdl123", 28, "All rails of lines to be painted", "2026-11-30", "2026-11-30", "P", 3275, "Vijay Patil - 7756862306", "", "", "0"],
   ["py94iuw", 28, "Fire room door painting", "2026-11-30", "2026-11-30", "P", 3276, "Vijay Patil - 7756862306", "", "", "0"],
-  ["c1q1h5n", 28, "Marble procurement for inspection table", "2026-11-30", "2026-11-30", "P", 3277, "Vijay Patil - 7756862306", "", "", "0"],
+  ["c1q1h5n", 28, "Marble procurement for inspection table", "2026-11-30", "2026-11-30", "C", 3277, "Vijay Patil - 7756862306", "", "", "0"],
   ["w832f2j", 28, "Make wooden box for cutters storage", "2026-11-30", "2026-11-30", "P", 3278, "Vijay Patil - 7756862306", "", "", "0"],
   ["gj4eumz", 34, "Understand the transport/logistics app.", "2026-11-30", "2026-11-30", "C", 3285, "Saroj Choudhary - 8755021811", "", "", "0"],
   ["3ftjb39", 34, "Complete Sahnoor's replacement within a week.", "2026-11-30", "2026-11-30", "C", 3286, "Saroj Choudhary - 8755021811", "", "", "0"],
