@@ -38,6 +38,7 @@ const SHEET = {
   LOG: 'ActivityLog',
   ADJ: 'EmAdjust',
   FMS: 'FmsSteps',               // steps of the FMS Google Sheets (D2C, Hiring, Firing), read by Fms.gs — never typed into
+  COMMIT: 'EmCommit',            // EM Score commitment of one person for one week (Old vs New tab)
 };
 
 /** Column order of every table. NEVER reorder existing columns after go-live — only append. */
@@ -64,6 +65,8 @@ const COLS = {
   EmAdjust: ['AdjID', 'EmpID', 'Name', 'Sys', 'Date', 'dAssigned', 'dCompleted', 'dOnTime', 'Reason', 'CreatedAt', 'CreatedBy', 'Status'],
   // one line per step of each FMS row: Planned = date used for the score (after the D2C Sunday/holiday move), SheetPlanned = as in the sheet
   FmsSteps: ['Key', 'Sys', 'EmpID', 'Doer', 'Ref', 'StepNo', 'Step', 'SheetPlanned', 'Planned', 'Actual', 'Note'],
+  // the EM Score a person commits to reach in one week (Week = its Monday, yyyy-MM-dd; Target −100 … 0) — one row per person and week
+  EmCommit: ['EmpID', 'Name', 'Week', 'Target', 'Note', 'CreatedAt', 'CreatedBy', 'UpdatedAt'],
 };
 
 /** Display formats for date columns. */
@@ -77,6 +80,7 @@ const DATE_FMT = {
   ActivityLog: { At: 'dd/MM/yyyy HH:mm:ss' },
   EmAdjust: { CreatedAt: 'dd/MM/yyyy HH:mm:ss' },
   FmsSteps: { SheetPlanned: 'dd/MM/yyyy HH:mm:ss', Planned: 'dd/MM/yyyy HH:mm:ss', Actual: 'dd/MM/yyyy HH:mm:ss' },
+  EmCommit: { CreatedAt: 'dd/MM/yyyy HH:mm:ss', UpdatedAt: 'dd/MM/yyyy HH:mm:ss' },
 };
 
 /** Columns forced to plain text (so phone numbers / IDs / task text never get auto-converted). */
@@ -90,6 +94,7 @@ const TEXT_COLS = {
   ActivityLog: ['Actor', 'Action', 'RefID', 'Details'],
   EmAdjust: ['AdjID', 'EmpID', 'Name', 'Sys', 'Date', 'Reason', 'CreatedBy', 'Status'],
   FmsSteps: ['Key', 'Sys', 'EmpID', 'Doer', 'Ref', 'Step', 'Note'],
+  EmCommit: ['EmpID', 'Name', 'Week', 'Note', 'CreatedBy'],
 };
 
 /* =========================================================================
@@ -478,7 +483,7 @@ function ensureSchema_() {
 }
 
 /** Actions that change tasks mark the EM Score as "dirty" → the 10-minute job rewrites the EM tabs + the live sheet. */
-const EM_QUIET = /^(EM_SCORE|AUTO_MAIL|MORNING_QUEUE|MAIL_|CL_NUDGE|DEL_NUDGE|EMAIL)/;
+const EM_QUIET = /^(EM_SCORE|EM_COMMIT|AUTO_MAIL|MORNING_QUEUE|MAIL_|CL_NUDGE|DEL_NUDGE|EMAIL)/;
 function log_(actor, action, ref, details) {
   if (!EM_QUIET.test(String(action))) { try { PropertiesService.getScriptProperties().setProperty('EM_DIRTY', '1'); } catch (e) {} }
   try {
@@ -611,7 +616,8 @@ function api_saveEmployee(token, f) {
       const row = findRow_(SHEET.EMP, empId);
       if (!row) throw new Error('Employee not found.');
       updateObj_(SHEET.EMP, row, rec);
-      propagateEmployee_(rec);
+      propagateEmployee_(rec, old);
+      if (old && String(old.Name || '') !== name) markEmNameEdited_(empId);
     }
     log_('App', isNew ? 'EMP_ADD' : 'EMP_EDIT', empId, name + ' <' + email + '>');
     // emails that were held for this person (or for anyone sharing the old/new inbox) are re-checked
@@ -653,8 +659,48 @@ function api_updateContact(token, f) {
   return { changed: true, emailChanged: !sameMail, phoneChanged: !samePhone, employee: saved, sharedWith: sharedWith };
 }
 
-/** Keep pending tasks pointed at the latest email / name of the employee. History stays untouched. */
-function propagateEmployee_(e) {
+/**
+ * A corrected name is used everywhere: every task, schedule, checklist row, EM correction and commitment of the person
+ * (done and old ones too). Email and mobile number follow only on pending tasks and schedules; history keeps them.
+ * The old Delegation app's own cells (OldName) are never changed.
+ */
+function propagateEmployee_(e, old) {
+  propagateEmployeeName_(e, old);
+  propagateEmployeeContact_(e);
+}
+
+/** Only when a name really changed (a save that changes only the email leaves every old row as it is). */
+function propagateEmployeeName_(e, old) {
+  const id = String(e.EmpID), dn = e.DelegationName || e.Name, cn = e.ChecklistName || e.Name;
+  const fullChanged = !old || String(old.Name || '') !== String(e.Name) || String(old.DelegationName || '') !== String(dn);
+  const clChanged = !old || String(old.ChecklistName || '') !== String(cn);
+  if (!fullChanged && !clChanged) return;
+  if (fullChanged) readAll_(SHEET.DEL).forEach(function (t) {
+    if (String(t.EmpID) === id && (t.Name !== e.Name || t.DelegationName !== dn)) updateObj_(SHEET.DEL, t._row, { Name: e.Name, DelegationName: dn });
+  });
+  if (clChanged) readAll_(SHEET.SCH).forEach(function (s) {
+    if (String(s.EmpID) === id && s.Name !== cn) updateObj_(SHEET.SCH, s._row, { Name: cn, UpdatedAt: new Date() });
+  });
+  if (clChanged) readAll_(SHEET.CL).forEach(function (c) {
+    if (String(c.EmpID) === id && c.Name !== cn) updateObj_(SHEET.CL, c._row, { Name: cn });
+  });
+  if (fullChanged) [SHEET.ADJ, SHEET.COMMIT].forEach(function (sheet) {
+    readAll_(sheet).forEach(function (a) { if (String(a.EmpID) === id && a.Name !== e.Name) updateObj_(sheet, a._row, { Name: e.Name }); });
+  });
+}
+
+/** EM Score shows the name of the original Master doer list, except for people whose name was corrected in the app. */
+function emNameEdited_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('EM_NAME_EDITED') || '{}'); } catch (e) { return {}; }
+}
+function markEmNameEdited_(empId) {
+  const m = emNameEdited_();
+  m[String(empId)] = 1;
+  PropertiesService.getScriptProperties().setProperty('EM_NAME_EDITED', JSON.stringify(m));
+}
+
+/** Keep pending tasks pointed at the latest email / phone of the employee. History stays untouched. */
+function propagateEmployeeContact_(e) {
   readAll_(SHEET.DEL).forEach(function (t) {
     if (String(t.EmpID) === String(e.EmpID) && t.Status === 'Pending' &&
       (t.Email !== e.Email || t.Name !== e.Name || t.DelegationName !== e.DelegationName || String(t.Phone) !== String(e.Phone))) {
