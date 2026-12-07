@@ -19,12 +19,16 @@ let fail = 0, n = 0;
 const ok = (name, cond, info) => { n++; console.log((cond ? 'ok   ' : 'FAIL ') + name + (cond || info === undefined ? '' : ' → ' + JSON.stringify(info))); if (!cond) fail++; };
 
 const src = new DatabaseSync(cfg.DB_FILE, { readOnly: true }); src.prepare('VACUUM INTO ?').run(DB); src.close();
-const env = Object.assign({}, process.env, { DATA_DIR: TMP, PORT: '8097', NO_JOBS: '1', APP_PASSWORD: '', BASE_URL: 'http://localhost:8097', ZV_ENV_FILE: path.join(TMP, 'none.env') });
+const fixture = new DatabaseSync(DB);
+if (fixture.prepare("SELECT 1 FROM sqlite_master WHERE name='users'").get()) fixture.exec('DELETE FROM sessions; DELETE FROM users');
+fixture.close();
+const env = Object.assign({}, process.env, { DATA_DIR: TMP, PORT: '8097', NO_JOBS: '1', SMTP_USER: '', SMTP_PASS: '', APP_PASSWORD: '', BASE_URL: 'http://localhost:8097', ZV_ENV_FILE: path.join(TMP, 'none.env') });
 const cli = (args, input) => spawnSync(process.execPath, ['cli.js', ...args], { cwd: ROOT, env, input, encoding: 'utf8' });
 const B = 'http://localhost:8097';
 const get = (p, o) => fetch(B + p, Object.assign({ redirect: 'manual' }, o));
 const login = (email, password) => get('/login', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ email, password, next: '/' }) });
-const rpc = (cookie, fn) => get('/rpc', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'ZVTaskHub', cookie: cookie || '' }, body: JSON.stringify({ fn, args: [] }) });
+const rpc = (cookie, fn, ...args) => get('/rpc', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'ZVTaskHub', cookie: cookie || '' }, body: JSON.stringify({ fn, args }) });
+const workspace = (cookie, input) => get('/workspace/api', { method: 'POST', headers: { 'content-type': 'application/json', 'x-requested-with': 'ZVTaskHub', cookie }, body: JSON.stringify(input) });
 const cookieOf = r => (String(r.headers.get('set-cookie') || '').match(/zvsid=[^;]*/) || [''])[0];
 
 (async () => {
@@ -48,6 +52,7 @@ const cookieOf = r => (String(r.headers.get('set-cookie') || '').match(/zvsid=[^
   r = cli(['user-add', 'director@example.com', 'hr', 'Again'], 'test-pass-123\ntest-pass-123\n');
   ok('same email twice refused', r.status !== 0 && /already exists/.test(r.stderr));
   cli(['user-add', 'staff@example.com', 'employee', 'Test Staff', 'ID-1'], 'staff-pass-1\nstaff-pass-1\n');
+  cli(['user-add', 'manager', 'manager', 'Test Manager'], 'manager-pass\nmanager-pass\n');
   const db = new DatabaseSync(DB, { readOnly: true });
   ok('database keeps only a hash', !JSON.stringify(db.prepare('SELECT * FROM users').all()).includes('test-pass-123')); db.close();
 
@@ -85,9 +90,62 @@ const cookieOf = r => (String(r.headers.get('set-cookie') || '').match(/zvsid=[^
     r = await login('staff@example.com', 'staff-pass-1');
     const sc = cookieOf(r);
     r = await get('/', { headers: { cookie: sc } });
-    ok('employee account → "coming soon", not the dashboard', r.status === 200 && /not open yet/.test(await r.text()));
+    ok('employee is routed to their workspace', r.status === 302 && r.headers.get('location') === '/workspace');
+    r = await get('/workspace', { headers: { cookie: sc } });
+    ok('employee workspace renders both sections', r.status === 200 && /My EM score/.test(await r.text()));
+    r = await login('manager', 'manager-pass');
+    const manager = cookieOf(r);
+    ok('manager can access main dashboard APIs', !!manager && (await rpc(manager, 'api_bootstrap')).status === 200 && (await rpc(manager, 'api_emScore')).status === 200);
+    r = await workspace('', { action: 'tasks' });
+    ok('workspace requires an employee session', r.status === 401);
+    const first = await (await workspace(sc, { action: 'tasks', empId:'ID-4' })).json();
+    const plannedDate = first.result.today;
+    await rpc(dc, 'api_addDelegation', 'open', { empId:'ID-1', task:'Workspace own test task', plannedDate });
+    const foreign = await (await rpc(dc, 'api_addDelegation', 'open', { empId:'ID-4', task:'Workspace private test task', plannedDate })).json();
+    const tasks = (await (await workspace(sc, { action:'tasks', empId:'ID-4' })).json()).result.tasks;
+    const own = tasks.find(task => task.task === 'Workspace own test task');
+    ok('employee sees their own tasks only', !!own && !tasks.some(t => t.task === 'Workspace private test task'));
+    const tally = rows => {
+      const pending = rows.filter(row=>!row.done);
+      return { pending:pending.length, overdue:pending.filter(row=>row.due && row.due<plannedDate).length, done:rows.length-pending.length };
+    };
+    const initial = tally(first.result.tasks);
+    const beforeDone = tally(tasks);
+    ok('a due-today task adds exactly one pending count and zero overdue', own?.due === plannedDate &&
+      beforeDone.pending===initial.pending+1 && beforeDone.overdue===initial.overdue && beforeDone.done===initial.done);
+    const foreignId = foreign.result?.ids?.[0];
+    ok('cannot complete another employee’s task', !!foreignId && (await workspace(sc, { action:'done',type:'del',id:foreignId,empId:'ID-4' })).status === 422);
+    ok('employee can complete their own task', !!own && (await workspace(sc, { action:'done',type:'del',id:own.id })).status === 200);
+    const saved = (await (await workspace(sc, { action:'tasks' })).json()).result.tasks;
+    ok('completion is saved and reflected in task list', !!own && saved.some(t=>t.id===own.id && t.done));
+    const afterDone = tally(saved);
+    ok('saved completion moves exactly one task from pending to completed', afterDone.pending===beforeDone.pending-1 &&
+      afterDone.done===beforeDone.done+1 && afterDone.overdue===beforeDone.overdue);
+    const score = await (await workspace(sc, { action:'score',period:'week',empId:'ID-4' })).json();
+    ok('score response contains only an individual score', !!score.result?.period && Object.hasOwn(score.result,'score') && !Object.hasOwn(score.result,'rows'));
     r = await rpc(sc, 'api_emScore');
     ok('employee cannot call the API', r.status === 401);
+    r = await get('/help-desk', { headers: { cookie: sc } });
+    const helpPage = await r.text();
+    ok('employee sees company-wide Help Desk and roster departments', r.status === 200 && /Warehouse or yard/.test(helpPage) && /Credit Control/.test(helpPage) && /Supply Chain Management/.test(helpPage));
+    const zvOptions=helpPage.match(/id="departments-ZV">([^<]*(?:<option>.*?<\/option>)*)<\/template>/)?.[1] || '';
+    const alcoOptions=helpPage.match(/id="departments-ALCO">([^<]*(?:<option>.*?<\/option>)*)<\/template>/)?.[1] || '';
+    ok('company selector has no default and offers separate department lists', /value="" selected disabled>Select ZV or ALCO/.test(helpPage) &&
+      zvOptions.includes('Credit Control') && !alcoOptions.includes('Credit Control') && alcoOptions.includes('Supply Chain Management'));
+    const ticket = { name:'Test Staff', company:'ALCO', department:'Factory', workplace:'Factory or plant', category:'Problem', area:'Maintenance and breakdown', subject:'Example test ticket', description:'This is an isolated test.' };
+    const report = (cookie, header) => get('/help-desk', { method:'POST', headers:{'content-type':'application/json',cookie,'x-requested-with':header},body:JSON.stringify(ticket) });
+    ok('Help Desk rejects signed-out requests', (await report('', 'ZVTaskHub')).status === 401);
+    ok('Help Desk rejects cross-site form requests', (await report(sc, '')).status === 403);
+    const pdf=Buffer.alloc(12*1024*1024,32);
+    pdf.write('%PDF-1.7');pdf.write('%%EOF',pdf.length-5);
+    ticket.image=pdf.toString('base64');
+    r = await report(sc,'ZVTaskHub');
+    const receipt = await r.json();
+    ok('Help Desk saves a ticket and reports pending email when SMTP is off', r.status === 201 && /^HD-/.test(receipt.id) && receipt.sent === false);
+    const ticketDb=new DatabaseSync(DB,{readOnly:true});
+    const stored=ticketDb.prepare('SELECT image_type, length(image) AS bytes FROM help_tickets WHERE id=?').get(receipt.id || '');
+    ok('Help Desk upload accepts and persists a full 12 MB PDF', stored?.image_type==='pdf' && stored.bytes===pdf.length);
+    ticketDb.close();
     r = await get('/?u=ID-1&k=x');
     ok('employee e-mailed links still work without sign-in', r.status === 200);
     r = await get('/login?next=//evil.example');

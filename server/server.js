@@ -31,8 +31,10 @@ const check = store.integrity();
 if (check !== 'ok') { log('error', 'DATABASE INTEGRITY CHECK FAILED: ' + check + ' — restore the newest backup (README → Restore).'); process.exit(1); }
 const rt = createRuntime({ store, srcDir: cfg.SRC_DIR, filesDir: cfg.FILES_DIR, baseUrl: cfg.BASE_URL, log });
 const props = rt.ctx.PropertiesService.getScriptProperties();
-const { Auth, loginPage, notReadyPage, setupPage } = require('./auth');
+const { Auth, loginPage, setupPage } = require('./auth');
 const auth = new Auth(store.db, { secure: /^https:/i.test(cfg.BASE_URL) });
+const { helpDesk, escape: escapeHelp, maxAttachmentEncoded } = require('./help-desk');
+const help = helpDesk(store);
 
 if (!rt.sheetNames().includes('Employees')) {
   log('info', 'Empty database → running setup (loads all employees, checklist, history and delegation data once)…');
@@ -94,13 +96,19 @@ function authorized(req) {
   return u === 'admin' && a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 function askLogin(res) {
-  if (auth.enabled()) { const u = auth.user(res.req); return u ? send(res, 200, 'text/html; charset=utf-8', notReadyPage(u)) : send(res, 302, 'text/plain', '', { location: '/login?next=' + encodeURIComponent(res.req.url) }); } res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="ZV Task Hub", charset="UTF-8"', 'content-type': 'text/plain' }); res.end('Login required'); }
+  if (auth.enabled()) {
+    const u = auth.user(res.req);
+    return send(res, 302, 'text/plain', '', { location: u ? '/workspace' : '/login?next=' + encodeURIComponent(res.req.url) });
+  }
+  res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="ZV Task Hub", charset="UTF-8"', 'content-type': 'text/plain' });
+  res.end('Login required');
+}
 
 /** who is signed in + Sign out, bottom-left of the main app */
 function userChip(u) {
   const e = x => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   return '<div id="zvMe" style="position:fixed;left:12px;bottom:12px;z-index:50;background:#fff;border:1px solid #E3DDEE;border-radius:20px;padding:6px 12px;font:13px Roboto,system-ui,Arial,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.08)" title="' + e(u.email) + '">' +
-    e(u.name) + ' · ' + e(u.roleLabel) + ' · <a href="/logout" style="color:#6A1B9A;font-weight:600;text-decoration:none">Sign out</a></div>';
+    e(u.name) + ' · ' + e(u.roleLabel) + ' · <a href="/help-desk">Help Desk</a> · <a href="/logout" style="color:#6A1B9A;font-weight:600;text-decoration:none">Sign out</a></div>';
 }
 const SEC = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'SAMEORIGIN' };
 const zlib = require('zlib');
@@ -136,7 +144,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, 'application/json', JSON.stringify({ ok: true, queue: waiting.length, time: new Date().toISOString(), mailConfigured: !!(process.env.SMTP_USER && process.env.SMTP_PASS) }));
     }
     if (p === '/login' && auth.enabled()) {
-      const safeNext = n => /^\/(?!\/)[^\s]*$/.test(String(n || '')) ? n : '/';
+      const safeNext = n => /^\/(?!\/)[^\s\\]*$/.test(String(n || '')) ? n : '/';
       if (req.method === 'GET') return auth.user(req) ? send(res, 302, 'text/plain', '', { location: safeNext(url.searchParams.get('next')) }) : send(res, 200, 'text/html; charset=utf-8', loginPage({ next: url.searchParams.get('next') }));
       if (req.method === 'POST') {
         const f = new URLSearchParams(await readBody(req, 8192));
@@ -144,7 +152,7 @@ const server = http.createServer(async (req, res) => {
           const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
           const r = auth.login(f.get('email'), f.get('password'), ip);
           log('info', 'sign-in ' + r.user.email + ' (' + r.user.role + ')');
-          return send(res, 303, 'text/plain', '', { location: safeNext(f.get('next')), 'set-cookie': auth.setCookie(r.token) });
+          return send(res, 303, 'text/plain', '', { location: r.user.app ? safeNext(f.get('next')) : '/workspace', 'set-cookie': auth.setCookie(r.token) });
         } catch (e) { return send(res, 401, 'text/html; charset=utf-8', loginPage({ error: e.message, email: f.get('email'), next: f.get('next') })); }
       }
     }
@@ -164,6 +172,53 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/logout') { auth.logout(req); return send(res, 303, 'text/plain', '', { location: auth.enabled() ? '/login' : '/', 'set-cookie': auth.clearCookie() }); }
     if (req.method === 'GET' && p === '/me') { const u = auth.user(req); return send(res, 200, 'application/json', JSON.stringify(u ? { user: u } : { user: null, accounts: auth.enabled() })); }
+    if (p === '/help-desk' && (req.method === 'GET' || req.method === 'POST')) {
+      const user = auth.user(req);
+      if (!user) return req.method === 'GET' ? askLogin(res) : send(res, 401, 'application/json', JSON.stringify({ error: 'Sign in first.' }));
+      const employee = user.role === 'employee' ? rt.ctx.getEmployee_(user.empId) : null;
+      if (!user.app && (!employee || !rt.ctx.isActive_(employee))) return send(res, 403, 'text/plain', 'Your profile is inactive.');
+      if (req.method === 'GET') {
+        const departments=company=>rt.ctx.helpDeskDepartments_(company).map(name => '<option>'+escapeHelp(name)+'</option>').join('');
+        const html=readSrc('HelpDesk.html').replace(/\{\{(NAME|ZV_DEPARTMENTS|ALCO_DEPARTMENTS|BACK)\}\}/g,(match,key)=>{
+          if (key==='ZV_DEPARTMENTS' || key==='ALCO_DEPARTMENTS') return departments(key.split('_')[0]);
+          return escapeHelp({ NAME:employee?.Name || user.name, BACK:user.app ? '/' : '/workspace' }[key]);
+        });
+        return send(res, 200, 'text/html; charset=utf-8', html);
+      }
+      if (req.headers['x-requested-with'] !== 'ZVTaskHub') return send(res, 403, 'text/plain', 'Forbidden');
+      const raw=await readBody(req, maxAttachmentEncoded + 32768);
+      try {
+        return send(res, 201, 'application/json', JSON.stringify(help.submit(user, JSON.parse(raw))));
+      } catch (error) {
+        if (!/^(Please |Choose |Select )/.test(error.message)) {
+          log('error','Help Desk submission failed');
+          return send(res, 400, 'application/json', JSON.stringify({ error: 'Could not save this request. Please check the form and try again.' }));
+        }
+        return send(res, 422, 'application/json', JSON.stringify({ error:error.message }));
+      }
+    }
+    if (req.method === 'GET' && p === '/workspace') {
+      const user = auth.user(req);
+      if (!user || user.role !== 'employee') return send(res, 302, 'text/plain', '', { location: user ? '/' : '/login' });
+      return send(res, 200, 'text/html; charset=utf-8', readSrc('Workspace.html'));
+    }
+    if (req.method === 'POST' && p === '/workspace/api') {
+      const user = auth.user(req);
+      if (!user || user.role !== 'employee') return send(res, 401, 'application/json', JSON.stringify({ error: 'Sign in to view your workspace.' }));
+      if (req.headers['x-requested-with'] !== 'ZVTaskHub') return send(res, 403, 'text/plain', 'Forbidden');
+      const input = JSON.parse(await readBody(req, 4096));
+      const action = input?.action;
+      const periods = ['last', 'week', 'month', 'lastMonth'];
+      if (!['tasks', 'score', 'done'].includes(action) || (action === 'score' && !periods.includes(input.period))) {
+        return send(res, 400, 'application/json', JSON.stringify({ error: 'Invalid workspace request.' }));
+      }
+      try {
+        const result = await run('employeeWorkspace_', [user.empId, action, input, action === 'score' ? references[input.period] : null]);
+        return send(res, 200, 'application/json', JSON.stringify({ result }));
+      } catch (error) {
+        return send(res, 422, 'application/json', JSON.stringify({ error: error.message }));
+      }
+    }
     if (req.method === 'GET' && (p === '/' || p === '/exec')) {
       const u = url.searchParams.get('u'), k = url.searchParams.get('k');
       if (u && k) return send(res, 200, 'text/html; charset=utf-8', render('EmployeePage', { empId: u, key: k }, 'My Tasks · ZV Steels Pvt. Ltd.'));
@@ -176,6 +231,10 @@ const server = http.createServer(async (req, res) => {
       const body = JSON.parse(await readBody(req, cfg.MAX_BODY));
       const fn = String(body.fn || ''), args = Array.isArray(body.args) ? body.args : [];
       if (!/^api_[A-Za-z0-9_]+$/.test(fn) || fn.endsWith('_') || !rt.has(fn)) return send(res, 404, 'application/json', JSON.stringify({ error: 'Unknown function ' + fn }));
+      const user = auth.user(req);
+      if (EMP_FNS.has(fn) && user?.role === 'employee' && String(args[0]) !== user.empId) {
+        return send(res, 403, 'application/json', JSON.stringify({ error: 'This link belongs to another employee.' }));
+      }
       if (!EMP_FNS.has(fn) && !authorized(req)) return send(res, 401, 'application/json', JSON.stringify({ error: 'Login required — reload the page.' }));
       try {
         let out = await run(fn, args);
@@ -242,6 +301,7 @@ async function tick() {
     // "mark done" and the other calls are not kept waiting behind it.
     if (Date.now() - lastQueue >= 10 * 60000) {
       lastQueue = Date.now();
+      help.retry();
       try { await google.prefetch(lastReads); } catch (e) { log('warn', 'prefetch: ' + e.message); }
       google.record(true);
       try { await job('queueJob', 'queueJob'); } finally { const r = google.record(false); if (r && r.size) lastReads = r; }

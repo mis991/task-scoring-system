@@ -35,17 +35,88 @@ function api_emp_get(empId, key) {
 /** f = { type:'del'|'cl', id, remarks, proof } */
 function api_emp_done(empId, key, f) {
   const e = verifyEmp_(empId, key);
+  return employeeDone_(e, f);
+}
+
+function employeeDone_(e, f) {
   const who = 'Employee (' + e.Name + ')';
   if (f.type === 'del') return completeDelegation_(f.id, who, f.remarks, f.proof, e.EmpID);
   if (f.type === 'cl') {
     const row = findRow_(SHEET.CL, f.id);
     if (row) {
       const c = getObj_(SHEET.CL, row);
-      if (String(c.DueDay) > todayYmd_()) throw new Error('This checklist item is due on ' + fmtNice_(String(c.DueDay)) + ' — you can mark it done from that day.');
+      if (String(c.EmpID) !== String(e.EmpID)) throw new Error('This task is not assigned to you.');
+      const due = employeeChecklistDue_(c);
+      if (!due) throw new Error('This checklist item has no valid due date. Please contact your manager.');
+      if (due > todayYmd_()) throw new Error('This checklist item is due on ' + fmtNice_(due) + ' — you can mark it done from that day.');
     }
     return completeChecklist_(f.id, who, f.remarks, f.proof, e.EmpID);
   }
   throw new Error('Unknown task type.');
+}
+
+function employeeChecklistDue_(row) {
+  const due = String(row.DueDay || '');
+  return /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : ymd_(row.Planned);
+}
+
+function helpDeskDepartments_(company) {
+  const alco = company === 'ALCO';
+  const roster = Object.values(CHECKLIST_ROSTER.companies[alco ? 'Alco' : 'ZV']);
+  const fromEmployees = getEmployees_().filter(e => {
+    const context = String(e.Location || '') + ' ' + String(e.Department || '');
+    return /\balco\b/i.test(context) === alco;
+  }).map(e => e.Department);
+  const fromSchedules = readAll_(SHEET.SCH).filter(s => /^ALCO-/.test(s.ScheduleID) === alco).map(s => s.Department);
+  const departments = roster.concat(fromEmployees, fromSchedules);
+  const distinct = new Map();
+  departments.forEach(value => {
+    const name = String(value || '').trim();
+    if (name && !distinct.has(name.toLowerCase())) distinct.set(name.toLowerCase(), name);
+  });
+  return Array.from(distinct.values()).sort((a,b) => a.localeCompare(b));
+}
+
+function employeeWorkspace_(empId, action, input, reference) {
+  const e = getEmployee_(String(empId));
+  if (!e || !isActive_(e)) throw new Error('Your employee profile is not active. Contact your manager.');
+  const owns = row => String(row.EmpID) === String(e.EmpID);
+  const today = todayYmd_();
+  if (action === 'done') {
+    employeeDone_(e, { type: input.type, id: String(input.id || '') });
+    return { saved: true };
+  }
+  if (action === 'score') {
+    const report = emCompute_(input.period, {});
+    const useReference = reference && reference.period.from === report.period.from && reference.period.to === report.period.to;
+    const owner = String(emPersonId_(e.EmpID));
+    const found = (useReference ? reference.rows : report.rows).find(r => String(r.empId) === owner);
+    const row = found && useReference ? applyEmScoreExclusions_(JSON.parse(JSON.stringify(found))) : found;
+    return { period: report.period, score: row ? {
+      final: row.final, delegation: row.delAvg, checklist: row.clScore, fms: row.fmsScore,
+      assigned: row.assigned, completed: row.completed, onTime: row.onTime,
+    } : null };
+  }
+  const checklist = readAll_(SHEET.CL);
+  const alco = new Set(checklist.filter(c => /^A[OF]-/.test(String(c['Task ID']))).map(c => c.ScheduleID));
+  const visible = row => row.Status === 'Pending' || row.Status === 'Completed';
+  const delegation = readAll_(SHEET.DEL).filter(t => owns(t) && visible(t)).map(t => ({
+    id: String(t.TaskID), type: 'del', source: 'Delegation', task: t.Task, due: ymd_(t.PlannedDate),
+    done: t.Status === 'Completed', completed: ymd_(t.CompletedAt), canComplete: t.Status === 'Pending',
+  }));
+  const items = checklist.filter(t => owns(t) && visible(t)).map(t => {
+    const due = employeeChecklistDue_(t);
+    return {
+      id: String(t['Task ID']), type: 'cl', source: alco.has(t.ScheduleID) || /^ALCO-/.test(t.ScheduleID) ? 'ALCO Checklist' : 'ZV Checklist',
+      task: t.Task, due, done: t.Status === 'Completed', completed: ymd_(t.Actual),
+      canComplete: t.Status === 'Pending' && !!due && due <= today,
+    };
+  });
+  const fms = readAll_(SHEET.FMS).filter(owns).map(t => ({
+    id: String(t.Key), type: 'fms', source: 'FMS', task: t.Step || 'FMS task', due: ymd_(t.Planned),
+    done: !!t.Actual, completed: ymd_(t.Actual), canComplete: false,
+  }));
+  return { today, name: e.Name, department: e.Department || '', tasks: delegation.concat(items, fms) };
 }
 
 /** Admin can copy any employee's personal link from Settings → Employees. */

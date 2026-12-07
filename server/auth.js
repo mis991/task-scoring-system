@@ -4,9 +4,8 @@
  *
  *   director  — complete access: every task, every page, the whole dashboard, settings (admin)
  *   hr        — complete access, same as the director
- *   employee  — planned: sees only their own tasks and their own score (all its details), and can only mark
- *               their own tasks done. Not built yet: an employee account signs in and sees "coming soon";
- *               until then employees keep using their e-mailed link.
+ *   manager   — complete access
+ *   employee  — access to their own work and score through the employee workspace
  *
  * The username is a short name (e.g. zam) or an email address; it is not case sensitive (stored lower case). Passwords are stored only as scrypt hashes.
  * Sessions are random tokens in an HttpOnly cookie; the database keeps only their SHA-256, so a copied
@@ -18,6 +17,7 @@ const crypto = require('crypto');
 
 const ROLES = {
   director: { label: 'Director', app: true },
+  manager: { label: 'Manager', app: true },
   hr: { label: 'HR', app: true },
   employee: { label: 'Employee', app: false },
 };
@@ -59,6 +59,7 @@ class Auth {
     email = String(email || '').trim().toLowerCase();
     if (!USER_RE.test(email)) throw new Error('Username must be 2–60 letters, digits or . _ @ - (e.g. zam or name@company.com).');
     if (!ROLES[role]) throw new Error('Role must be one of: ' + Object.keys(ROLES).join(', '));
+    if (role === 'employee' && !String(empId || '').trim()) throw new Error('An employee account requires an employee ID.');
     if (String(password || '').length < MIN_PASSWORD) throw new Error('Password must have at least ' + MIN_PASSWORD + ' characters.');
     if (this.db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new Error('An account for ' + email + ' already exists (use user-password to change its password).');
     this.db.prepare('INSERT INTO users (email, name, role, emp_id, pass, created) VALUES (?, ?, ?, ?, ?, ?)')
@@ -127,35 +128,30 @@ function loginPage({ error, email, next, notice }) {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Sign in · ZV Task Hub</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F4F1FA;font:15px/1.45 Roboto,system-ui,-apple-system,"Segoe UI",Arial,sans-serif;color:#1F1B2D}
-.box{width:min(380px,92vw);background:#fff;border-radius:14px;box-shadow:0 8px 30px rgba(60,20,120,.12);overflow:hidden}
-.top{background:#6A1B9A;color:#fff;padding:22px 26px}.top h1{margin:0;font-size:21px;font-weight:600}.top div{opacity:.85;font-size:13px;margin-top:2px}
-form{padding:22px 26px 26px;display:grid;gap:14px}label{font-size:12.5px;font-weight:600;color:#5E5873;display:grid;gap:5px;text-transform:uppercase;letter-spacing:.03em}
-input{font:inherit;padding:11px 12px;border:1px solid #D6D0E2;border-radius:8px;outline:none;text-transform:none;letter-spacing:0}input:focus{border-color:#6A1B9A;box-shadow:0 0 0 3px rgba(106,27,154,.15)}
-button{font:inherit;font-weight:600;padding:12px;border:0;border-radius:8px;background:#6A1B9A;color:#fff;cursor:pointer;letter-spacing:.03em}button:hover{background:#581684}
-.err{background:#FDECEA;color:#B71C1C;padding:10px 12px;border-radius:8px;font-size:13.5px}.ok{background:#EDE7F6;color:#4A148C;padding:10px 12px;border-radius:8px;font-size:13.5px}
-.foot{font-size:12px;color:#8A849A;text-align:center;margin-top:-4px}
-</style></head><body><div class="box"><div class="top"><h1>ZV Task Hub</h1><div>ZV Steels Pvt. Ltd.</div></div>
-<form method="post" action="/login">${error ? `<div class="err">${esc(error)}</div>` : ''}${notice ? `<div class="ok">${esc(notice)}</div>` : ''}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:22px;background:#eff5f2;color:#152b28;font:15px/1.5 system-ui,sans-serif}
+.box{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);width:min(850px,100%);background:#fff;border-radius:24px;overflow:hidden;box-shadow:0 24px 70px #123f3420}
+.top{background:linear-gradient(128deg,#102e29,#16594a);color:#fff;padding:clamp(26px,6vw,53px);display:flex;flex-direction:column;justify-content:center;min-height:395px}
+.brand{font-size:13px;font-weight:750;letter-spacing:.13em;text-transform:uppercase;color:#b8e8d8}.top h1{margin:12px 0 8px;font-size:clamp(40px,6vw,64px);line-height:1;letter-spacing:-.055em}.top p{color:#c7e8dd;margin:0}
+form{padding:clamp(24px,5vw,44px);display:grid;gap:14px;align-content:center}form h2{font-size:27px;letter-spacing:-.04em;margin:0}label{font-size:14px;font-weight:650;display:grid;gap:6px}
+input{width:100%;font:inherit;padding:11px 12px;border:1px solid #b9ccc6;border-radius:8px;color:#152b28}input:focus-visible,button:focus-visible{outline:3px solid #399581;outline-offset:2px}
+button{font:inherit;font-weight:700;padding:12px;border:0;border-radius:8px;background:#08604f;color:#fff;cursor:pointer}button:hover{background:#054a3e}
+.err,.ok{padding:10px 12px;border-radius:8px}.err{background:#ffefeb;color:#842f23}.ok{background:#e5f3ed;color:#154e41}.foot{font-size:13px;color:#526963;margin:0}
+@media(max-width:620px){.box{grid-template-columns:1fr}.top{min-height:auto}.top h1{font-size:40px}}
+</style></head><body><div class="box"><div class="top"><span class="brand">ZV Steels Pvt. Ltd.</span><h1>Task Hub</h1><p>Tasks, checklists and EM scores in one place.</p></div>
+<form method="post" action="/login"><h2>Sign in</h2>${error ? `<div class="err" role="alert">${esc(error)}</div>` : ''}${notice ? `<div class="ok">${esc(notice)}</div>` : ''}
 <label>Username<input type="text" name="email" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="${esc(email)}"></label>
 <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
 <input type="hidden" name="next" value="${esc(next || '/')}">
-<button type="submit">SIGN IN</button><div class="foot">Forgot your password? Ask the director.</div></form></div></body></html>`;
+<button type="submit">Sign in</button><div class="foot">Forgot your password? Contact your manager.</div></form></div></body></html>`;
 }
 /** one-time page to make the first (director) account; the server shows it only while no account exists, only on this computer */
 function setupPage({ error, username, name }) {
   return loginPage({}).replace(/<form[\s\S]*<\/form>/, `<form method="post" action="/setup">
-<div class="ok">First sign-in account: this makes the <b>Director</b> login. This page works only once, and only on this computer.</div>${error ? `<div class="err">${esc(error)}</div>` : ''}
+<div class="ok">First sign-in account: this makes the <b>Director</b> login. This page works only once, and only on this computer.</div>${error ? `<div class="err" role="alert">${esc(error)}</div>` : ''}
 <label>Username<input type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="${esc(username)}"></label>
 <label>Name<input type="text" name="name" required value="${esc(name)}"></label>
 <label>Password<input type="password" name="password" autocomplete="new-password" required></label>
 <label>Same password again<input type="password" name="password2" autocomplete="new-password" required></label>
 <button type="submit">CREATE DIRECTOR LOGIN</button></form>`).replace('<title>Sign in', '<title>First account');
 }
-function notReadyPage(u) {
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>ZV Task Hub</title><meta name="viewport" content="width=device-width, initial-scale=1">
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F4F1FA;font:15px/1.5 Roboto,system-ui,Arial,sans-serif;color:#1F1B2D}.box{width:min(420px,92vw);background:#fff;border-radius:14px;padding:26px;box-shadow:0 8px 30px rgba(60,20,120,.12)}a{color:#6A1B9A;font-weight:600}</style></head>
-<body><div class="box"><h2 style="margin-top:0">Hello ${esc(u.name)}</h2><p>You are signed in as <b>${esc(u.roleLabel)}</b>. Your pages are not open yet — they are coming soon.</p><p><a href="/logout">Sign out</a></p></div></body></html>`;
-}
-
-module.exports = { Auth, loginPage, notReadyPage, setupPage, ROLES };
+module.exports = { Auth, loginPage, setupPage, ROLES };

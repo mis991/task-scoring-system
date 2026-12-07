@@ -60,7 +60,7 @@ if (/^user/.test(cmd)) {
     if (cmd === 'users') console.table(auth.list());
     else if (cmd === 'user-add') {
       const [email, role, name, empId] = rest;
-      if (!email || !role) throw new Error('Usage: node cli.js user-add <username> <director|hr|employee> "<Name>" [EmpID]');
+      if (!email || !role) throw new Error('Usage: node cli.js user-add <username> <director|manager|hr|employee> "<Name>" [EmpID]');
       if (!Auth.ROLES[role]) throw new Error('Role must be one of: ' + Object.keys(Auth.ROLES).join(', '));
       const e = auth.addUser({ email, role, name, empId, password: await askPassword() });
       console.log('Account made: ' + e + ' (' + role + '). ' + (auth.list().length === 1 ? ' Sign-in is now ON for the app.' : ''));

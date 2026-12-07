@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Help Desk · ZV Task Hub</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f8;color:#172337;font:15px/1.5 Lato,Arial,sans-serif}header{background:#fff;border-bottom:3px solid #1565c0;box-shadow:0 1px 4px #17233712}header div,main{max-width:900px;margin:auto;padding:14px 20px}header div{display:flex;align-items:center;justify-content:space-between;font-weight:700}a{color:#135cad}main{padding-top:26px;padding-bottom:35px}h1{margin:0 0 5px;line-height:1.2;font-size:32px}p{margin:0;color:#526070}.card{margin-top:19px;background:#fff;border:1px solid #e0e6ed;border-radius:10px;box-shadow:0 1px 4px #17233712;padding:clamp(16px,4vw,28px)}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.wide{grid-column:1/-1}label{display:grid;gap:5px;font-weight:700}label small,.hint{font-weight:400;color:#526070}input,select,textarea,button{font:inherit}input,select,textarea{width:100%;background:white;color:inherit;border:1px solid #c8d2de;border-radius:7px;padding:9px 11px}textarea{min-height:125px;resize:vertical}button{border:0;background:#1565c0;color:#fff;font-weight:700;padding:10px 17px;border-radius:7px;cursor:pointer}button:disabled{opacity:.65;cursor:wait}:focus-visible{outline:3px solid #1565c0;outline-offset:3px}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:18px}.notice{margin-top:14px;padding:10px 12px;border-radius:7px;background:#e8f3ff;color:#174d7e}.notice.error{background:#fdeced;color:#922633}[hidden]{display:none!important}.preview{width:130px;max-height:110px;object-fit:contain;border:1px solid #e0e6ed;border-radius:7px}@media(max-width:580px){.grid{grid-template-columns:1fr}}
+.extra{padding:10px 0;border-block:1px solid #e0e6ed}.extra summary{cursor:pointer;font-weight:700;color:#1559a1}.extra .grid{margin-top:12px}select[name=company]{align-self:end}select:disabled{color:#526070;background:#f5f6f8}</style></head><body>
+<header><div><span>ZV Task Hub</span><a href="{{BACK}}">Back to Task Hub</a></div></header>
+<main><h1>Workplace Help Desk</h1><p>Report an issue or ask the PC team a question.</p>
+<form id="request" class="card">
+<div class="grid">
+<label>Name<input name="name" required maxlength="100" value="{{NAME}}"></label>
+<select name="company" aria-label="Company" required><option value="" selected disabled>Select ZV or ALCO</option><option value="ZV">ZV</option><option value="ALCO">ALCO</option></select>
+<label>Department<select name="department" required disabled><option value="">Select ZV or ALCO first</option></select></label>
+<template id="departments-ZV">{{ZV_DEPARTMENTS}}</template>
+<template id="departments-ALCO">{{ALCO_DEPARTMENTS}}</template>
+<label id="otherDepartment" hidden>Department name<input name="departmentOther" maxlength="100"></label>
+<label>Request type<select name="category" required><option value="">Select a type</option><option>Problem</option><option>Query</option><option>Suggestion</option></select></label>
+<label class="wide">Subject<input name="subject" maxlength="120" required placeholder="Briefly describe the issue"></label>
+<label class="wide">Description<textarea name="description" required maxlength="3000" placeholder="What happened? Include what you expected and any steps you took."></textarea></label>
+<label class="wide">Attachment <small>Optional. Photo, screenshot or PDF, up to 12 MB.</small><input type="file" id="image" accept="image/png,image/jpeg,image/webp,application/pdf,.pdf"></label>
+<img class="preview" id="preview" alt="Selected image preview" hidden>
+<details class="wide extra"><summary>Add site or reference details</summary><div class="grid">
+<label>Workplace<select name="workplace"><option value="">Select a workplace</option><option>Factory or plant</option><option>Office</option><option>Warehouse or yard</option><option>Customer or field site</option><option>Other</option></select></label>
+<label>Site or location<input name="location" maxlength="120" placeholder="Plant, branch or site name"></label>
+<label>Work area<select name="area"><option value="">Select a work area</option><option>Operations and production</option><option>Maintenance and breakdown</option><option>Quality and inspection</option><option>Safety and facilities</option><option>Materials and stock</option><option>Dispatch and logistics</option><option>Finance and billing</option><option>People and administration</option><option>Sales and customer service</option><option>IT and systems</option><option>Other</option></select></label>
+<label>Reference<input name="reference" maxlength="160" placeholder="Machine, order or job number"></label>
+</div></details>
+</div>
+<div class="actions"><button id="submit" type="submit">Submit request</button><span class="hint">PC team · pc.zvsteels@gmail.com</span></div>
+<p class="notice" id="notice" role="status" hidden></p>
+</form></main>
+<script>
+const form=document.getElementById('request'), image=document.getElementById('image'), preview=document.getElementById('preview'), button=document.getElementById('submit'), notice=document.getElementById('notice');
+let previewUrl;
+form.elements.company.addEventListener('change',()=>{
+ const departments=form.elements.department;
+ const template=document.getElementById('departments-'+form.elements.company.value);
+ departments.replaceChildren(new Option('Select a department',''),template.content.cloneNode(true),new Option('Other department','__other'));
+ departments.disabled=false;
+ departments.value='';
+ departments.dispatchEvent(new Event('change'));
+});
+form.elements.department.addEventListener('change',()=>{
+ const other=form.elements.department.value==='__other';
+ document.getElementById('otherDepartment').hidden=!other;
+ form.elements.departmentOther.required=other;
+});
+function show(text,error){notice.hidden=false;notice.classList.toggle('error',error);notice.textContent=text;}
+image.addEventListener('change',()=>{
+ if(previewUrl)URL.revokeObjectURL(previewUrl);
+ preview.hidden=true;
+ if(!image.files.length)return;
+ if(image.files[0].size>12*1024*1024){image.value='';show('Choose a file up to 12 MB.',true);return;}
+ notice.hidden=true;
+ if(!image.files[0].type.startsWith('image/'))return;
+ previewUrl=URL.createObjectURL(image.files[0]);preview.src=previewUrl;preview.hidden=false;
+});
+form.addEventListener('submit',async event=>{
+ event.preventDefault(); if(button.disabled)return;
+ button.disabled=true;button.textContent='Submitting…';notice.hidden=true;
+ try{
+  const body=Object.fromEntries(new FormData(form));
+  if(body.department==='__other')body.department=body.departmentOther;
+  delete body.departmentOther;
+  if(image.files.length){
+   const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(image.files[0]);});
+   body.image=data.split(',')[1];
+  }
+  const response=await fetch('/help-desk',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'ZVTaskHub'},body:JSON.stringify(body)});
+  if(response.status===401){location.assign('/login?next=/help-desk');return;}
+  if(response.status===413)throw new Error('The upload is too large. Choose a file up to 12 MB.');
+  const result=await response.json();
+  if(!response.ok)throw new Error(result.error || 'Request could not be saved.');
+  for(const name of ['category','area','subject','reference','description'])form.elements[name].value='';
+  image.value='';image.dispatchEvent(new Event('change'));
+  show(result.sent?'Request '+result.id+' sent to the PC team.':'Request '+result.id+' saved. Email delivery is pending.',false);
+ }catch(error){show(error.message || 'Could not submit the request. Please try again.',true);}
+ finally{button.disabled=false;button.textContent='Submit request';}
+});
+</script></body></html>
