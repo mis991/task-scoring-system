@@ -8,7 +8,7 @@
  * Done → Actual = click time, Status = Completed, OnTime / DelayDays calculated.
  *
  * Frequencies: D daily · W weekly · F fortnightly · M monthly · Q quarterly · Y yearly
- * Working days: Mon–Sat, minus the Holidays sheet.
+ * Working days: Office Mon–Sat, Factory (ZV / ALCO) every day but Friday, minus the Holidays sheet.
  *   D on a holiday/Sunday → skipped.  W/F/M/Q/Y on a holiday/Sunday → moved to the PREVIOUS working day (same rule as the old checklist system).
  */
 
@@ -52,8 +52,8 @@ function parseWeekdays_(v) {
 
 function daysInMonth_(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
 
-/** Normalised rule from a schedule row or a form. */
-function ruleOf_(s) {
+/** Normalised rule from a schedule row or a form. emp (optional, else looked up) gives the weekly off: Office Sunday, Factory Friday. */
+function ruleOf_(s, emp) {
   const start = ymd_(s.StartDate) || String(s.StartDate || '');
   const md = String(s.MonthDay || '').toUpperCase();
   return {
@@ -66,6 +66,7 @@ function ruleOf_(s) {
     fixedUntil: ymd_(s.FixedUntil) || (/^\d{4}-\d{2}-\d{2}$/.test(String(s.FixedUntil || '')) ? String(s.FixedUntil) : ''),
     fixedExact: /^\d{2}:\d{2}$/.test(String(s.DueTime || '')),   // loaded from the 4 old sheets: their dates are already final
     holBase: s.DueTime ? holBase_() : null,
+    off: weekOffOf_(emp !== undefined ? emp : getEmployee_(s.EmpID)),
   };
 }
 
@@ -134,12 +135,12 @@ function occurrences_(r, from, to, hol) {
     const res = {};
     r.fixed.forEach(function (d) {
       // exact old dates stay as they are (incl. Sundays the old sheet planned); only a holiday added AFTER the import moves them
-      const due = r.fixedExact ? ((hol[d] && !(r.holBase && r.holBase[d])) ? prevWorkingDay_(d, hol) : d)
-        : (isWorkingDay_(d, hol) ? d : prevWorkingDay_(d, hol));   // (older data) a holiday added later still moves it
+      const due = r.fixedExact ? ((hol[d] && !(r.holBase && r.holBase[d])) ? prevWorkingDay_(d, hol, r.off) : d)
+        : (isWorkingDay_(d, hol, r.off) ? d : prevWorkingDay_(d, hol, r.off));   // (older data) a holiday added later still moves it
       if (due >= from && due <= to && (!r.end || due <= r.end)) res[due] = 1;
     });
     if (to > r.fixedUntil) {
-      const rest = occurrences_({ freq: r.freq, weekdays: r.weekdays, monthDay: r.monthDay, start: r.start, end: r.end }, from > r.fixedUntil ? from : addDays_(r.fixedUntil, 1), to, hol);
+      const rest = occurrences_({ freq: r.freq, weekdays: r.weekdays, monthDay: r.monthDay, start: r.start, end: r.end, off: r.off }, from > r.fixedUntil ? from : addDays_(r.fixedUntil, 1), to, hol);
       rest.forEach(function (d) { if (d > r.fixedUntil) res[d] = 1; });
     }
     return Object.keys(res).sort();
@@ -150,10 +151,10 @@ function occurrences_(r, from, to, hol) {
     const base = fromDayNum_(n);
     if (!isBaseOccurrence_(r, base)) continue;
     let due;
-    if (r.freq === 'D') { if (!isWorkingDay_(base, hol)) continue; due = base; }
+    if (r.freq === 'D') { if (!isWorkingDay_(base, hol, r.off)) continue; due = base; }
     else {
-      due = prevWorkingDay_(base, hol);                      // old-system rule: Sunday/holiday → previous working day
-      if (due < r.start) due = nextWorkingDay_(base, hol);   // never before the start date
+      due = prevWorkingDay_(base, hol, r.off);                      // old-system rule: weekly off / holiday → previous working day
+      if (due < r.start) due = nextWorkingDay_(base, hol, r.off);   // never before the start date
     }
     if (due >= from && due <= to) out[due] = 1;
   }
@@ -162,8 +163,8 @@ function occurrences_(r, from, to, hol) {
 
 function schActive_(s) { return String(s.Active).toUpperCase() === 'TRUE' || s.Active === true; }
 
-function schToClient_(s, hol, today) {
-  const r = ruleOf_(s);
+function schToClient_(s, hol, today, emp) {
+  const r = ruleOf_(s, emp);
   let next = '';
   if (schActive_(s)) { const o = occurrences_(r, today, addDays_(today, 400), hol); next = o[0] || ''; }
   return {
@@ -219,7 +220,7 @@ function syncChecklist_(onlyScheduleId) {
     const sid = String(s.ScheduleID);
     const emp = emps[String(s.EmpID)];
     const live = schActive_(s) && emp && isActive_(emp);
-    const expected = live ? occurrences_(ruleOf_(s), today, to, hol) : [];
+    const expected = live ? occurrences_(ruleOf_(s, emp || null), today, to, hol) : [];
     const expSet = {};
     expected.forEach(function (d) { expSet[d] = 1; });
     const importedDates = new Set(String(s.FixedDates || '').split(','));
@@ -285,7 +286,8 @@ function api_previewSchedule(token, f) {
     monthDay: String(f.freq || '').toUpperCase() === 'N' ? Number(f.nth || 1) : (String(f.monthDay || '').toUpperCase() === 'L' ? 'L' : Number(f.monthDay || String(f.start || '').slice(8, 10) || 1)),
     start: String(f.start || ''), end: String(f.end || ''),
   };
-  try { validateRule_(r); } catch (e) { return { error: e.message, dates: [] }; }
+  try { r.off = weekOffOf_(f.empId ? getEmployee_(f.empId) : null);
+  validateRule_(r); } catch (e) { return { error: e.message, dates: [] }; }
   const today = todayYmd_();
   const from = r.start > today ? r.start : today;
   const hol = holidaySet_();

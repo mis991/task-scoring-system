@@ -730,18 +730,21 @@ function holidaySet_() {
   return set;
 }
 
-function isWorkingDay_(ymd, hol) { return isoWeekday_(ymd) !== 7 && !hol[ymd]; }
+/** Weekly off (ISO weekday) of an employee: Factory staff (ZV and ALCO) are off on Friday (5), everyone else on Sunday (7). */
+function weekOffOf_(emp) { return /factory/i.test(String((emp && emp.Location) || '')) ? 5 : 7; }
 
-function nextWorkingDay_(ymd, hol) {
+function isWorkingDay_(ymd, hol, off) { return isoWeekday_(ymd) !== (off || 7) && !hol[ymd]; }
+
+function nextWorkingDay_(ymd, hol, off) {
   let d = ymd;
-  for (let i = 0; i < 60; i++) { if (isWorkingDay_(d, hol)) return d; d = addDays_(d, 1); }
+  for (let i = 0; i < 60; i++) { if (isWorkingDay_(d, hol, off)) return d; d = addDays_(d, 1); }
   return ymd;
 }
 
-/** Same rule as the old checklist system: a due date on Sunday / holiday moves to the PREVIOUS working day. */
-function prevWorkingDay_(ymd, hol) {
+/** Same rule as the old checklist system: a due date on the weekly off (Sunday; Factory: Friday) / holiday moves to the PREVIOUS working day. */
+function prevWorkingDay_(ymd, hol, off) {
   let d = ymd;
-  for (let i = 0; i < 60; i++) { if (isWorkingDay_(d, hol)) return d; d = addDays_(d, -1); }
+  for (let i = 0; i < 60; i++) { if (isWorkingDay_(d, hol, off)) return d; d = addDays_(d, -1); }
   return ymd;
 }
 
@@ -777,6 +780,8 @@ function api_bootstrap(token) {
   ensureSchema_();
   const today = todayYmd_();
   const hol = holidaySet_();
+  const empMap = {};   // EmpID → employee (weekly off of each recurring task)
+  getEmployees_().forEach(function (e) { empMap[String(e.EmpID)] = e; });
   const del = readAll_(SHEET.DEL);
   const cl = readAll_(SHEET.CL);
   const alcoSchedules = {};
@@ -814,7 +819,7 @@ function api_bootstrap(token) {
         (c.Status === 'Cancelled' && c.DeletedAt && ymd_(c.DeletedAt) >= cutoffCl);
     }).map(function (c) { const o = clToClient_(c); o.company = alcoSchedules[c.ScheduleID] || /^ALCO-/.test(c.ScheduleID) ? 'Alco' : 'ZV'; o.mail = byRef[String(c['Task ID'])] || {}; return o; }),
     schedules: readAll_(SHEET.SCH).map(function (s) {
-      const o = schToClient_(s, hol, today);
+      const o = schToClient_(s, hol, today, empMap[String(s.EmpID)] || null);
       o.company = alcoSchedules[s.ScheduleID] || /^ALCO-/.test(s.ScheduleID) ? 'Alco' : 'ZV';
       return o;
     }),

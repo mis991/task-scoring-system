@@ -655,6 +655,22 @@ t('checklist: all tasks of one person deleted at once (By Employee page)', () =>
   assert.deepStrictEqual(st, ['SM-a:Cancelled', 'SM-c:Cancelled']);
 });
 
+t('weekly off: Office Sunday, Factory (ZV / ALCO) Friday — task dates and the score', () => {
+  const occ = (rule, emp) => plain(rt.evalJs('occurrences_(Object.assign(' + JSON.stringify(rule) + ', { off: weekOffOf_(' + JSON.stringify(emp) + ') }), "2026-12-07", "2026-12-13", {})'));
+  const office = { Location: 'Office' }, factory = { Location: 'Factory' }, alcoF = { Location: 'Alco - Factory' }, alcoO = { Location: 'Alco - Office' };
+  assert.deepStrictEqual([office, factory, alcoF, alcoO].map(e => rt.evalJs('weekOffOf_(' + JSON.stringify(e) + ')')), [7, 5, 5, 7]);
+  const daily = { freq: 'D', weekdays: [], monthDay: 1, start: '2026-01-01', end: '' };
+  assert.deepStrictEqual(occ(daily, office), ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12']);              // Mon–Sat
+  assert.deepStrictEqual(occ(daily, factory), ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-12', '2026-12-13']);             // no Friday, Sunday works
+  const wk = d => ({ freq: 'W', weekdays: [d], monthDay: 1, start: '2026-01-01', end: '' });
+  assert.deepStrictEqual([occ(wk(5), office), occ(wk(5), factory), occ(wk(7), office), occ(wk(7), alcoF)], [['2026-12-11'], ['2026-12-10'], ['2026-12-12'], ['2026-12-13']]);
+  // the score: a Factory Sunday task counts in Last Week (Mon 23 – Sun 29 Nov), an Office one does not; Factory Saturday work done on Sunday is done
+  const emps = [{ EmpID: 'ID-F', Name: 'F', Location: 'Factory' }, { EmpID: 'ID-O', Name: 'O', Location: 'Office' }];
+  const r = run('last', { emps, cl: [cl('ID-F', '2026-11-29', '2026-11-29 10:00'), cl('ID-F', '2026-11-28', '2026-11-29 10:00'), cl('ID-O', '2026-11-29', '2026-11-29 10:00'), cl('ID-O', '2026-11-28', '')] });
+  assert.deepStrictEqual(cnt(r.row('ID-F').sys.cl), [2, 2, 1]);
+  assert.deepStrictEqual(cnt(r.row('ID-O').sys.cl), [1, 0, 0]);
+});
+
 store.close();
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('\nEM Score engine: all ' + n + ' tests passed');
