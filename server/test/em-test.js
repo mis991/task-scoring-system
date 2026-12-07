@@ -337,6 +337,14 @@ t('case: Saransh / Mehtab (ID-41, ID-42, AI Automation) are scored: checklist 80
   assert.deepStrictEqual(pick(r.row('ID-41')), { final: -28.33, cl: -29.17, fms: 'N/A', part80: -29.17, del: -25, tasks: [6, 3, 1, 2] });
   assert.deepStrictEqual([r.row('ID-42').final, r.row('ID-42').icon], [0, '✓']);
 });
+t('Vijay (ID-35): kept in Employees, Delegation and his ALCO checklist (schedule IDs "S…", task IDs "AF-…"), still no EM row', () => {
+  const S = { EMP: 'Employees', DEL: 'Delegation', SCH: 'ChecklistSchedules', CL: 'Checklist' };
+  assert.deepStrictEqual([S.EMP, S.DEL, S.SCH, S.CL].map(n => C.removedEmployee_('ID-35', n, { ScheduleID: 'S714', 'Task ID': 'AF-12' })), [false, false, false, false]);
+  assert.strictEqual(C.removedEmployee_('ID-35'), true);                                           // EM Score: still left out
+  assert.deepStrictEqual(['ID-13', 'ID-39'].map(id => C.removedEmployee_(id, S.CL, { ScheduleID: 'S1' })), [true, true]);
+  const r = run('last', { cl: [cl('ID-35', '2026-11-24', '')], emps: [{ EmpID: 'ID-35', Name: 'Vijay Patil', Location: 'Alco - Factory' }] });
+  assert.strictEqual(r.row('ID-35'), undefined);
+});
 t('case: person in BOTH checklists (ZV + ALCO) → one checklist score, no second row', () => {
   // ZV: 2 on time · ALCO (ID-38 = Riyaz Shaikh (Alco Office)): 1 late, 1 not done → together = CL4
   const both = [cl('ID-10', '2026-11-23', '2026-11-23 10:00'), cl('ID-10', '2026-11-24', '2026-11-24 11:00'), cl('ID-38', '2026-11-25', '2026-11-26 09:00'), cl('ID-38', '2026-11-26', '')];

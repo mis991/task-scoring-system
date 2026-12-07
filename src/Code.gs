@@ -389,10 +389,8 @@ function sh_(name) {
 function removedEmployee_(id, sheet, record) {
   id = String(id);
   // Vijay's Delegation and ALCO records retain his original ID. His EM exclusion still applies.
-  if (id === 'ID-35') {
-    if (sheet === SHEET.EMP || sheet === SHEET.DEL) return false;
-    if ((sheet === SHEET.SCH || sheet === SHEET.CL) && /^ALCO-/.test(record.ScheduleID)) return false;
-  }
+  // All his checklist schedules / items are ALCO Factory (task IDs "AF-…", schedule IDs "S…"), so they are all kept.
+  if (id === 'ID-35' && (sheet === SHEET.EMP || sheet === SHEET.DEL || sheet === SHEET.SCH || sheet === SHEET.CL)) return false;
   return ['ID-13', 'ID-35', 'ID-39'].indexOf(id) >= 0;
 }
 function readAll_(name) {
