@@ -619,6 +619,28 @@ t('Rejection FMS: Sales + Purchase Rejection steps count in the FMS part, like D
   assert.deepStrictEqual([x.assigned, x.completed, x.pending], [4, 3, 1]);
 });
 
+t('checklist: a recurring task deleted on all dates — upcoming removed, past only when asked (with a reason), restore brings them back', () => {
+  rt.evalJs('ensureSchema_()');
+  rt.evalJs("appendRows_(SHEET.SCH, [{ ScheduleID: 'SD1', EmpID: 'ID-x', Name: 'x', Task: 'weekly stock check', Freq: 'W', Active: 'TRUE' }])");
+  const item = (tid, due, status) => ({ 'Task ID': tid, ScheduleID: 'SD1', EmpID: 'ID-x', Task: 'weekly stock check', Status: status, DueDay: due });
+  rt.evalJs('appendRows_(SHEET.CL, ' + JSON.stringify([item('SD-a', '2026-11-20', 'Completed'), item('SD-b', '2026-11-27', 'Not Done'), item('SD-c', '2026-12-01', 'Pending'),
+    item('SD-d', '2026-12-10', 'Pending'), item('SD-e', '2026-12-17', 'Pending'), item('SD-f', '2026-11-13', 'Cancelled')]) + ')');
+  const st = () => JSON.parse(rt.evalJs("JSON.stringify(readAll_(SHEET.CL).filter(function (c) { return c.ScheduleID === 'SD1'; }).map(function (c) { return String(c['Task ID']) + ':' + c.Status; }))"));
+  const pv = plain(rt.call('api_deleteSchedule', ['', 'SD1', { preview: true }]));
+  assert.deepStrictEqual([pv.upcoming, pv.history], [2, 3]);
+  assert.deepStrictEqual(st().length, 6);   // preview changes nothing
+  assert.throws(() => rt.call('api_deleteSchedule', ['', 'SD1', { past: true }]), /reason/);
+  const r = plain(rt.call('api_deleteSchedule', ['', 'SD1', { past: true, reason: 'given by mistake' }]));
+  assert.deepStrictEqual([r.upcoming, r.past], [2, 3]);
+  assert.deepStrictEqual(st(), ['SD-a:Cancelled', 'SD-b:Cancelled', 'SD-c:Cancelled', 'SD-f:Cancelled']);   // upcoming rows gone
+  rt.call('api_setScheduleActive', ['', 'SD1', true]);
+  assert.deepStrictEqual(st().filter(x => /SD-[a-f]/.test(x)), ['SD-a:Completed', 'SD-b:Not Done', 'SD-c:Pending', 'SD-f:Cancelled']);   // an item deleted on its own stays deleted
+  // without "past": history is kept
+  rt.call('api_deleteSchedule', ['', 'SD1']);
+  assert.deepStrictEqual(st().filter(x => /SD-[a-f]/.test(x)), ['SD-a:Completed', 'SD-b:Not Done', 'SD-c:Pending', 'SD-f:Cancelled']);
+  assert.strictEqual(rt.evalJs("String(readAll_(SHEET.SCH).filter(function (s) { return s.ScheduleID === 'SD1'; })[0].Active)"), 'Deleted');
+});
+
 store.close();
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('\nEM Score engine: all ' + n + ' tests passed');

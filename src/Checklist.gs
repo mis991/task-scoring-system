@@ -344,24 +344,74 @@ function api_setScheduleActive(token, id, active) {
   return withLock_(function () {
     const row = findRow_(SHEET.SCH, id);
     if (!row) throw new Error('Schedule not found.');
+    const wasDeleted = String(getObj_(SHEET.SCH, row).Active) === 'Deleted';
     updateObj_(SHEET.SCH, row, { Active: !!active, UpdatedAt: new Date() });
+    if (active && wasDeleted) restoreSchItems_(id);
     syncChecklist_(id);
     log_('App', active ? 'SCH_RESUME' : 'SCH_PAUSE', id, '');
     return true;
   });
 }
 
-/** Soft delete: rule stays for history, future pending occurrences are removed. */
-function api_deleteSchedule(token, id) {
+const SCH_DEL_TAG = 'Recurring task deleted';
+
+/** The dates of one recurring task: upcoming = pending from today on (removed with the rule); history = done, missed or overdue ones. */
+function schItems_(id) {
+  const today = todayYmd_();
+  const up = [], hist = [];
+  readAll_(SHEET.CL).forEach(function (c) {
+    if (String(c.ScheduleID) !== String(id) || ['Pending', 'Completed', 'Not Done'].indexOf(String(c.Status)) < 0) return;
+    (c.Status === 'Pending' && String(c.DueDay || ymd_(c.Planned)) >= today ? up : hist).push(c);
+  });
+  return { up: up, hist: hist };
+}
+
+/**
+ * Delete a recurring task (the master row of the ZV / ALCO checklist) = every date of it at once.
+ *   Always: the rule stops and its upcoming dates are removed.
+ *   opts.past: its done / missed / overdue dates are deleted too (Status "Cancelled", kept for audit, out of the EM Score) — needs a reason.
+ *   opts.preview: only count, change nothing.
+ * Restore (Recurring Tasks → Deleted → Restore) brings back the rule and the dates deleted with it.
+ */
+function api_deleteSchedule(token, id, opts) {
   requireAdmin_(token);
+  opts = opts || {};
+  const reason = String(opts.reason || '').trim().slice(0, 300);
+  if (opts.preview) {
+    const row = findRow_(SHEET.SCH, id);
+    if (!row) throw new Error('Recurring task not found.');
+    const s = getObj_(SHEET.SCH, row), it = schItems_(id);
+    return { id: String(id), task: s.Task, name: s.Name, desc: describeRule_(ruleOf_(s)), upcoming: it.up.length, history: it.hist.length, deleted: String(s.Active) === 'Deleted' };
+  }
   return withLock_(function () {
     const row = findRow_(SHEET.SCH, id);
-    if (!row) throw new Error('Schedule not found.');
+    if (!row) throw new Error('Recurring task not found.');
+    const it = schItems_(id);
+    if (opts.past && it.hist.length && reason.length < 3) throw new Error('Please write a reason — deleting past dates changes the EM Score.');
     updateObj_(SHEET.SCH, row, { Active: 'Deleted', UpdatedAt: new Date() });
     syncChecklist_(id);
-    log_('App', 'SCH_DELETE', id, '');
-    return true;
+    let past = 0;
+    if (opts.past) {
+      const now = new Date();
+      schItems_(id).hist.forEach(function (c) { updateObj_(SHEET.CL, c._row, { Status: 'Cancelled', PrevStatus: c.Status, DeletedAt: now, DeletedReason: SCH_DEL_TAG + (reason ? ': ' + reason : '') }); past++; });
+    }
+    log_('App', 'SCH_DELETE', id, it.up.length + ' upcoming removed' + (opts.past ? ' · ' + past + ' past deleted' : '') + (reason ? ' · ' + reason : ''));
+    return { ok: true, upcoming: it.up.length, past: past };
   });
+}
+
+/** Restore of a deleted rule: the past dates deleted together with it come back with their old status. */
+function restoreSchItems_(id) {
+  const today = todayYmd_();
+  let n = 0;
+  readAll_(SHEET.CL).forEach(function (c) {
+    if (String(c.ScheduleID) !== String(id) || c.Status !== 'Cancelled' || String(c.DeletedReason || '').indexOf(SCH_DEL_TAG) !== 0) return;
+    const back = ['Completed', 'Not Done'].indexOf(String(c.PrevStatus)) >= 0 ? String(c.PrevStatus) : 'Pending';
+    if (back === 'Pending' && String(c.DueDay || ymd_(c.Planned)) >= today) return;   // upcoming dates are made again by the rule
+    updateObj_(SHEET.CL, c._row, { Status: back, PrevStatus: '', DeletedAt: '', DeletedReason: '', Remarks: (c.Remarks ? c.Remarks + ' | ' : '') + 'Restored ' + stamp_(new Date()) });
+    n++;
+  });
+  return n;
 }
 
 function completeChecklist_(id, by, remarks, proof, mustBeEmpId) {

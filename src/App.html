@@ -338,7 +338,7 @@ const ACTIONS = {
   clPage: id => { S.f.clPage = Math.max(0, S.f.clPage + Number(id)); VIEWS['cl/list']($('#view')); },
   schEdit: id => openScheduleModal(id),
   schToggle: async (id, btn) => { const s = S.data.schedules.find(x => x.id === id); quiet(busy(btn, () => api('api_setScheduleActive', id, !s.active).then(() => refresh(s.active ? 'Paused' : 'Resumed')))); },
-  schDelete: async id => { const s = S.data.schedules.find(x => x.id === id); if (await confirmBox('Delete recurring task?', `<div class="quote">${esc(s.task)}</div><div class="muted mt8">Upcoming dates are removed. Completed history stays.</div>`, 'Delete', true)) quiet(api('api_deleteSchedule', id).then(() => refresh('Deleted')).catch(e => toast(e.message, 'err'))); },
+  schDelete: id => schDeleteDialog(id),
   empEdit: id => openEmployeeModal(id),
   empNew: () => openEmployeeModal(null),
   empLink: (id, btn) => quiet(busy(btn, async () => { const url = await api('api_empLink', id); copyText(url); toast('Personal link copied'); })),
@@ -558,10 +558,40 @@ async function delDelete(id) {
   if (reason === null) return;
   quiet(api('api_deleteDelegation', [id], reason).then(() => refresh('Task deleted — restore it from Completed → Deleted')).catch(e => toast(e.message, 'err')));
 }
+/* Delete a recurring task = every date of it (ZV and ALCO checklist). Past dates only when ticked, with a reason. Restore brings all back. */
+async function schDeleteDialog(id) {
+  let p;
+  try { p = await api('api_deleteSchedule', id, { preview: true }); } catch (e) { return toast(e.message, 'err'); }
+  const ov = modal(mHead('Delete this task on all dates?') + `<div class="mdl-b"><div class="quote">${esc(p.task)}</div>
+    <dl class="kv" style="margin-top:10px"><dt>Doer</dt><dd>${esc(p.name)}</dd><dt>Repeats</dt><dd>${esc(p.desc)}</dd><dt>Upcoming dates</dt><dd>${p.upcoming} — removed</dd></dl>
+    ${p.history ? `<label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;cursor:pointer"><input type="checkbox" id="sdPast" style="margin-top:3px"><span>Also delete its <b>${p.history}</b> past date${p.history > 1 ? 's' : ''} (done, missed or overdue). <span class="muted">They leave every list and the EM Score — use this for a task given by mistake.</span></span></label>
+    <div class="field" id="sdWhy" style="margin-top:10px;display:none"><label>Reason * <span class="muted" style="font-weight:400">(changes the EM Score)</span></label><textarea class="inp" id="sdTxt" rows="2" maxlength="300" placeholder="e.g. task given by mistake"></textarea></div>` : ''}
+    <div class="muted mt8">The task moves to Recurring Tasks → Deleted, and <b>Restore</b> there brings it back with the dates deleted now.</div></div>
+    <div class="mdl-f"><button class="btn ghost" data-x="no">Cancel</button><button class="btn o red" data-x="yes">Delete all dates</button></div>`);
+  const chk = $('#sdPast', ov);
+  if (chk) chk.addEventListener('change', () => { $('#sdWhy', ov).style.display = chk.checked ? '' : 'none'; if (chk.checked) $('#sdTxt', ov).focus(); });
+  ov.addEventListener('click', e => {
+    const b = e.target.closest('[data-x],[data-act="close"]'); if (!b) return;
+    if (b.dataset.x !== 'yes') return closeModal();
+    const past = !!(chk && chk.checked), reason = past ? $('#sdTxt', ov).value.trim() : '';
+    if (past && reason.length < 3) { toast('Please write a reason.', 'err'); return $('#sdTxt', ov).focus(); }
+    closeModal();
+    quiet(api('api_deleteSchedule', id, { past, reason }).then(r => refresh(`Task deleted on all dates (${r.upcoming} upcoming${past ? ', ' + r.past + ' past' : ''})`)).catch(e => toast(e.message, 'err')));
+  });
+}
 async function clDelete(ids) {
   ids = ids.filter(Boolean);
   const list = S.data.checklist.filter(c => ids.includes(c.id));
   if (!list.length) return toast('Nothing selected.', 'warn');
+  if (list.length === 1 && list[0].sch && (S.data.schedules || []).some(x => x.id === list[0].sch && !x.deleted)) {
+    const pick = await new Promise(resolve => {
+      const ov = modal(mHead('Delete checklist task?') + `<div class="mdl-b"><div class="quote">${esc(list[0].task)}</div><div class="muted mt8">This task repeats. Delete only the date ${dmy(list[0].due)}, or the task itself on every date?</div></div>
+        <div class="mdl-f"><button class="btn ghost" data-x="no">Cancel</button><button class="btn o" data-x="one">Only ${dmy(list[0].due)}</button><button class="btn o red" data-x="all">All dates</button></div>`);
+      ov.addEventListener('click', e => { const b = e.target.closest('[data-x],[data-act="close"]'); if (!b) return; closeModal(); resolve(b.dataset.x || 'no'); });
+    });
+    if (pick === 'all') return schDeleteDialog(list[0].sch);
+    if (pick !== 'one') return;
+  }
   const need = list.some(c => scoreHit(c.status, c.due));
   const people = new Set(list.map(c => c.empId)).size;
   const reason = await reasonBox(list.length > 1 ? `Delete ${list.length} checklist items?` : 'Delete checklist item?', (list.length === 1
