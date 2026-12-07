@@ -369,12 +369,13 @@ function completeChecklist_(id, by, remarks, proof, mustBeEmpId) {
   if (!row) throw new Error('Checklist task not found.');
   let c = getObj_(SHEET.CL, row);
   if (mustBeEmpId && String(c.EmpID) !== String(mustBeEmpId)) throw new Error('This task is not assigned to you.');
+  if (c.Status === 'Completed') return clToClient_(c);   // a second click (the first one was slow) → already done, no error
   if (c.Status !== 'Pending') throw new Error('Already marked ' + c.Status + '.');
   const proofFile = proof ? saveProof_(proof, 'CL-' + id, c.Name) : null;
   return withLock_(function () {
     row = findRow_(SHEET.CL, id);
     c = getObj_(SHEET.CL, row);
-    if (c.Status !== 'Pending') { if (proofFile) proofFile.setTrashed(true); throw new Error('Already marked ' + c.Status + '.'); }
+    if (c.Status !== 'Pending') { if (proofFile) proofFile.setTrashed(true); if (c.Status === 'Completed') return clToClient_(c); throw new Error('Already marked ' + c.Status + '.'); }
     const now = new Date();
     const due = String(c.DueDay || ymd_(c.Planned));
     const delay = dayNum_(ymd_(now)) - dayNum_(due);

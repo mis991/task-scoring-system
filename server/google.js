@@ -9,7 +9,7 @@
  * Values written to a remote sheet are buffered and sent in one batch when the server call ends (flush()).
  */
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 
 const OFF = 330 * 60000;
 let CDate = Date;
@@ -17,15 +17,60 @@ const pending = new Map();   // id → RemoteBook with unsaved changes
 
 function setDateCtor(D) { CDate = D; }
 
+/*
+ * Reads (meta / values) of a background job are fetched AHEAD, asynchronously, so the job does not hold the one-call-at-a-time
+ * queue while Google answers (that froze "mark done" for 10–30 s every 10 minutes). record() notes which reads a job made;
+ * prefetch() fetches the same reads before the next run; worker() then answers them from the cache (each answer used once,
+ * at most 10 minutes old). Writes and anything not prefetched still go to Google directly.
+ */
+const READ_OPS = { meta: 1, values: 1 };
+const cache = new Map();   // request JSON → { t, data }
+let recording = null;
+function record(on) { const r = recording; recording = on ? new Set() : null; return r; }
+
+function parseRes(stdout, err, stderr) {
+  let res = null;
+  try { res = JSON.parse(String(stdout || '').trim().split('\n').pop()); } catch (e) { res = null; }
+  if (!res) throw new Error('Google Sheets request failed: ' + ((err && err.message) || String(stderr || '').slice(0, 300) || 'no answer'));
+  if (!res.ok) throw new Error(res.error);
+  return res.data;
+}
+
 function worker(req) {
   const keyFile = process.env.GOOGLE_SERVICE_ACCOUNT_FILE;
   if (!keyFile) throw new Error('Google Sheets is not connected on this server — set GOOGLE_SERVICE_ACCOUNT_FILE in the .env file (README → Google connection) and share the sheet with the service-account email.');
-  const r = spawnSync(process.execPath, [path.join(__dirname, 'google-worker.js')], { input: JSON.stringify(req), encoding: 'utf8', timeout: 90000, env: process.env, maxBuffer: 64 * 1024 * 1024 });
-  let res = null;
-  try { res = JSON.parse(String(r.stdout || '').trim().split('\n').pop()); } catch (e) { res = null; }
-  if (!res) throw new Error('Google Sheets request failed: ' + ((r.error && r.error.message) || String(r.stderr || '').slice(0, 300) || 'no answer'));
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
+  const key = JSON.stringify(req);
+  if (READ_OPS[req.op]) {
+    if (recording) recording.add(key);
+    const c = cache.get(key);
+    if (c) { cache.delete(key); if (Date.now() - c.t < 10 * 60000) return c.data; }
+  }
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'google-worker.js')], { input: key, encoding: 'utf8', timeout: 90000, env: process.env, maxBuffer: 64 * 1024 * 1024 });
+  return parseRes(r.stdout, r.error, r.stderr);
+}
+
+/** Fetch these read requests (JSON strings) in the background, 4 at a time. A failed one is skipped: the job then reads it directly. */
+function prefetchOne(key) {
+  return new Promise(resolve => {
+    let out = '', errOut = '';
+    const ch = spawn(process.execPath, [path.join(__dirname, 'google-worker.js')], { env: process.env });
+    const timer = setTimeout(() => ch.kill(), 90000);
+    ch.stdout.on('data', d => { out += d; });
+    ch.stderr.on('data', d => { errOut += d; });
+    ch.on('error', () => {});
+    ch.on('close', () => {
+      clearTimeout(timer);
+      try { cache.set(key, { t: Date.now(), data: parseRes(out, null, errOut) }); } catch (e) { /* read directly by the job */ }
+      resolve();
+    });
+    ch.stdin.end(key);
+  });
+}
+async function prefetch(keys) {
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT_FILE || !keys || !keys.size) return 0;
+  const list = [...keys];
+  for (let i = 0; i < list.length; i += 4) await Promise.all(list.slice(i, i + 4).map(prefetchOne));
+  return list.length;
 }
 
 const serialToDate = n => new CDate(Math.round((n - 25569) * 86400000) - OFF);
@@ -122,4 +167,4 @@ function flush(log, isOriginal) {
   }
 }
 
-module.exports = { openById, flush, setDateCtor, worker };
+module.exports = { openById, flush, setDateCtor, worker, record, prefetch };
