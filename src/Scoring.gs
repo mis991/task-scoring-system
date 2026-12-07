@@ -2,7 +2,8 @@
  * EM SCORE — every system calculated here, from raw rows (plan: EM-SCORE-PLAN.md, agreed 3 Dec 2026)
  * --------------------------------------------------------------------
  *   per person, per period, per system (PC Checklist · D2C FMS · Hiring & Induction · Firing FMS · Sales / Purchase Rejection FMS · Delegation):
- *     Assigned   = planned inside the period, Monday–Saturday only (nothing planned on a Sunday counts)
+ *     Assigned   = planned inside the period on a working day: Office Monday–Saturday (nothing planned on a Sunday counts),
+ *                  Factory (ZV / ALCO, off on Friday) Monday–Sunday — Last Week runs to Sunday for Factory
  *                  Last Week: Monday 00:00 … before Sunday 00:00 · Last Month: 1st … last day
  *                  This Week / This Month: up to today — a task due today counts once it is done
  *     Completed  = of those, done before the period cut (Last Week: before Sunday 00:00)
@@ -157,7 +158,7 @@ function emPeriod_(key, today) {
   today = today || todayYmd_();
   const monday = addDays_(today, 1 - isoWeekday_(today));
   const first = today.slice(0, 8) + '01';
-  if (key === 'last') { const f = addDays_(monday, -7); return { key: key, from: f, to: addDays_(f, 5), cut: addDays_(f, 6), title: 'Last Week' }; }
+  if (key === 'last') { const f = addDays_(monday, -7); return { key: key, from: f, to: addDays_(f, 5), cut: addDays_(f, 6), cutFactory: addDays_(f, 7), title: 'Last Week' }; }   // Factory works Sunday → its week runs to Sunday
   if (key === 'month') return { key: key, from: first, to: today, cut: addDays_(today, 1), title: 'This Month' };
   if (key === 'lastMonth') { const end = addDays_(first, -1); return { key: key, from: end.slice(0, 8) + '01', to: end, cut: first, title: 'Last Month' }; }
   return { key: 'week', from: monday, to: today, cut: addDays_(today, 1), title: 'This Week' };
@@ -513,10 +514,14 @@ function emCompute_(key, opts) {
   const empLoc = {};   // original EmpID → Location: an ALCO checklist row belongs to an "Alco - …" employee ID (shown apart in the popup only)
   (data.emps || []).forEach(function (e) { empLoc[String(e.EmpID)] = String(e.Location || ''); });
   const take = function (sys, empId, due, plannedAt, doneAt, task, ref, shifted) {
-    if (!due || due < P.from || due >= P.cut) return;
-    if (isoWeekday_(due) === 7) return;            // Mon–Sat: nothing planned on a Sunday counts
+    // Weekly off: Office (ZV / ALCO) Sunday — nothing planned on a Sunday counts. Factory (ZV / ALCO) works Sunday (off Friday):
+    // its Sunday tasks count, and Last Week runs Monday–Sunday for it.
+    const factory = /factory/i.test(empLoc[String(empId)] || '');
+    const cut = factory && P.cutFactory ? P.cutFactory : P.cut;
+    if (!due || due < P.from || due >= cut) return;
+    if (!factory && isoWeekday_(due) === 7) return;
     const doneYmd = doneAt ? ymd_(doneAt) : '';
-    const isDone = !!doneYmd && doneYmd < P.cut;
+    const isDone = !!doneYmd && doneYmd < cut;
     if (due >= today && !isDone) return;           // due today / later and not done yet → not counted yet
     const x = T(emPersonId_(empId));
     const n = x[sys]; n.a++;
@@ -899,7 +904,7 @@ function emWriteMain_(ss, name, r, live) {
   const P = r.period, W = EM_HEAD.length;
   const title = 'EM Score — ' + P.title + ' (' + fmtShortY_(P.from) + ' – ' + fmtShortY_(P.to) + ')' + (live ? '  ·  LIVE from ZV Task Hub' : '');
   const src = r.fms && r.fms.failed.length ? '  ·  FMS sheet not read: ' + r.fms.failed.join(' · ') : '';
-  const note = 'Final Score = Checklist 40% + FMS 40% + Delegation 20% (Checklist or FMS missing → the other 80%)  ·  Monday–Saturday  ·  0 = best, −100 = worst  ·  Tasks = Checklist + FMS + Delegation, Completed = done (on time + delayed)  ·  late work (after the planned date / time) is not "on time"  ·  purple EmpID = manually corrected (see "EM Corrections")  ·  updated ' + r.generatedAt + src +
+  const note = 'Final Score = Checklist 40% + FMS 40% + Delegation 20% (Checklist or FMS missing → the other 80%)  ·  Office Monday–Saturday, Factory Monday–Sunday except Friday  ·  0 = best, −100 = worst  ·  Tasks = Checklist + FMS + Delegation, Completed = done (on time + delayed)  ·  late work (after the planned date / time) is not "on time"  ·  purple EmpID = manually corrected (see "EM Corrections")  ·  updated ' + r.generatedAt + src +
     (live ? '  ·  do not type here — this sheet is rewritten automatically; make changes in the app' : '');
   sh.getRange(1, 1, 2, 1).setValues([[title], [note]]);
   sh.getRange(4, 1, 1, W).setValues([EM_HEAD]);
