@@ -641,6 +641,20 @@ t('checklist: a recurring task deleted on all dates — upcoming removed, past o
   assert.strictEqual(rt.evalJs("String(readAll_(SHEET.SCH).filter(function (s) { return s.ScheduleID === 'SD1'; })[0].Active)"), 'Deleted');
 });
 
+t('checklist: all tasks of one person deleted at once (By Employee page)', () => {
+  rt.evalJs("appendRows_(SHEET.SCH, [{ ScheduleID: 'SM1', EmpID: 'ID-y', Name: 'y', Task: 'a', Freq: 'W', Active: 'TRUE' }, { ScheduleID: 'SM2', EmpID: 'ID-y', Name: 'y', Task: 'b', Freq: 'W', Active: 'TRUE' }])");
+  const item = (tid, sid, due, status) => ({ 'Task ID': tid, ScheduleID: sid, EmpID: 'ID-y', Task: 'x', Status: status, DueDay: due });
+  rt.evalJs('appendRows_(SHEET.CL, ' + JSON.stringify([item('SM-a', 'SM1', '2026-11-20', 'Completed'), item('SM-b', 'SM1', '2026-12-10', 'Pending'), item('SM-c', 'SM2', '2026-11-27', 'Not Done'), item('SM-d', 'SM2', '2026-12-11', 'Pending')]) + ')');
+  const pv = plain(rt.call('api_deleteSchedule', ['', ['SM1', 'SM2'], { preview: true }]));
+  assert.deepStrictEqual([pv.count, pv.upcoming, pv.history], [2, 2, 2]);
+  assert.throws(() => rt.call('api_deleteSchedule', ['', ['SM1', 'SM404']]), /not found/);
+  assert.strictEqual(rt.evalJs("String(readAll_(SHEET.SCH).filter(function (s) { return s.ScheduleID === 'SM1'; })[0].Active)"), 'TRUE');   // nothing changed by the failed call
+  const r = plain(rt.call('api_deleteSchedule', ['', ['SM1', 'SM2'], { past: true, reason: 'left the company' }]));
+  assert.deepStrictEqual([r.count, r.upcoming, r.past], [2, 2, 2]);
+  const st = JSON.parse(rt.evalJs("JSON.stringify(readAll_(SHEET.CL).filter(function (c) { return /^SM-/.test(c['Task ID']); }).map(function (c) { return c['Task ID'] + ':' + c.Status; }))"));
+  assert.deepStrictEqual(st, ['SM-a:Cancelled', 'SM-c:Cancelled']);
+});
+
 store.close();
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('\nEM Score engine: all ' + n + ' tests passed');

@@ -254,7 +254,7 @@ function tabsOf(mod) {
   const clToday = checklistRows().filter(c => c.status === 'Pending' && c.due === t).length;
   return {
     del: [['del/add', 'Add New Task', 'taskadd'], ['del/follow', 'Follow Up', 'rev', fol.length, fol.some(x => x.planned < t)], ['del/pending', 'All Pending Tasks', 'clip', p.length], ['del/done', 'Completed', 'done'], ['del/dash', 'Dashboard', 'chart']],
-    cl: [['cl/list', 'Checklist', 'list', clToday, false], ['cl/add', 'Add Task', 'taskadd'], ['cl/history', 'History', 'done']],
+    cl: [['cl/list', 'Checklist', 'list', clToday, false], ['cl/people', 'By Employee', 'users'], ['cl/add', 'Add Task', 'taskadd'], ['cl/history', 'History', 'done']],
     em: [['em/last', 'Last Week', 'chart'], ['em/week', 'This Week', 'cal'], ['em/month', 'This Month', 'cal'], ['em/lastMonth', 'Last Month', 'cal'], ['em/compare', 'Old vs New', 'repeat']],
     set: [['set/employees', 'Employees', 'users', S.data.employees.filter(e => e.Active).length], ['set/holidays', 'Holidays', 'cal'], ['set/email', 'Emails', 'mail'], ['set/health', 'Data health', 'alert', healthIssues().reduce((n, x) => n + x.items.length, 0)], ['set/settings', 'Settings', 'gear']],
   }[mod];
@@ -560,13 +560,14 @@ async function delDelete(id) {
 }
 /* Delete a recurring task = every date of it (ZV and ALCO checklist). Past dates only when ticked, with a reason. Restore brings all back. */
 async function schDeleteDialog(id) {
+  const many = Array.isArray(id) && id.length > 1;
   let p;
   try { p = await api('api_deleteSchedule', id, { preview: true }); } catch (e) { return toast(e.message, 'err'); }
-  const ov = modal(mHead('Delete this task on all dates?') + `<div class="mdl-b"><div class="quote">${esc(p.task)}</div>
-    <dl class="kv" style="margin-top:10px"><dt>Doer</dt><dd>${esc(p.name)}</dd><dt>Repeats</dt><dd>${esc(p.desc)}</dd><dt>Upcoming dates</dt><dd>${p.upcoming} — removed</dd></dl>
-    ${p.history ? `<label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;cursor:pointer"><input type="checkbox" id="sdPast" style="margin-top:3px"><span>Also delete its <b>${p.history}</b> past date${p.history > 1 ? 's' : ''} (done, missed or overdue). <span class="muted">They leave every list and the EM Score — use this for a task given by mistake.</span></span></label>
+  const ov = modal(mHead(many ? `Delete ${p.count} tasks on all dates?` : 'Delete this task on all dates?') + `<div class="mdl-b">${many ? `<div class="quote">${p.count} recurring tasks of ${esc(p.name)}</div>` : `<div class="quote">${esc(p.task)}</div>`}
+    <dl class="kv" style="margin-top:10px"><dt>Doer</dt><dd>${esc(p.name)}</dd>${many ? '' : `<dt>Repeats</dt><dd>${esc(p.desc)}</dd>`}<dt>Future dates</dt><dd>Stop — no new dates are made${p.upcoming ? `; the ${p.upcoming} already listed are removed` : ''}</dd></dl>
+    ${p.history ? `<label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;cursor:pointer"><input type="checkbox" id="sdPast" style="margin-top:3px"><span>Also delete ${many ? 'their' : 'its'} <b>${p.history}</b> past date${p.history > 1 ? 's' : ''} (done, missed or overdue). <span class="muted">They leave every list and the EM Score — use this for a task given by mistake.</span></span></label>
     <div class="field" id="sdWhy" style="margin-top:10px;display:none"><label>Reason * <span class="muted" style="font-weight:400">(changes the EM Score)</span></label><textarea class="inp" id="sdTxt" rows="2" maxlength="300" placeholder="e.g. task given by mistake"></textarea></div>` : ''}
-    <div class="muted mt8">The task moves to Recurring Tasks → Deleted, and <b>Restore</b> there brings it back with the dates deleted now.</div></div>
+    <div class="muted mt8">${many ? 'The tasks move' : 'The task moves'} to Recurring Tasks → Deleted, and <b>Restore</b> there brings ${many ? 'each' : 'it'} back with the dates deleted now.</div></div>
     <div class="mdl-f"><button class="btn ghost" data-x="no">Cancel</button><button class="btn o red" data-x="yes">Delete all dates</button></div>`);
   const chk = $('#sdPast', ov);
   if (chk) chk.addEventListener('change', () => { $('#sdWhy', ov).style.display = chk.checked ? '' : 'none'; if (chk.checked) $('#sdTxt', ov).focus(); });
@@ -576,7 +577,7 @@ async function schDeleteDialog(id) {
     const past = !!(chk && chk.checked), reason = past ? $('#sdTxt', ov).value.trim() : '';
     if (past && reason.length < 3) { toast('Please write a reason.', 'err'); return $('#sdTxt', ov).focus(); }
     closeModal();
-    quiet(api('api_deleteSchedule', id, { past, reason }).then(r => refresh(`Task deleted on all dates (${r.upcoming} upcoming${past ? ', ' + r.past + ' past' : ''})`)).catch(e => toast(e.message, 'err')));
+    quiet(api('api_deleteSchedule', id, { past, reason }).then(r => { S.cpSel && S.cpSel.clear(); return refresh(`${many ? r.count + ' tasks' : 'Task'} deleted on all dates (${r.upcoming} upcoming${past ? ', ' + r.past + ' past' : ''})`); }).catch(e => toast(e.message, 'err')));
   });
 }
 async function clDelete(ids) {
@@ -1095,6 +1096,134 @@ VIEWS['cl/schedules'] = el => {
   };
   bindSelect('rtName', 'schName', draw); bindSelect('rtDept', 'schDept', draw); bindInput('rtQ', 'schQ', draw); bindSelect('schFreqF', 'schFreq', draw); bindSeg('schShow', 'schShow', draw); draw();
 };
+
+/* ---------- Checklist → By Employee: one person's recurring tasks and every date, with all actions ---------- */
+function openScheduleAddModal(empId) {
+  const s = { freq: 'W', weekdays: [1], monthDay: '', start: TODAY(), end: '', task: '', empId };
+  const ov = modal(mHead('Add checklist task', esc(clName(empId))) + `<form class="mdl-b form" autocomplete="off" onsubmit="return false">${scheduleForm(s)}</form><div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="schAddGo">Add task</button></div>`, { wide: true });
+  bindScheduleForm(s);
+  $('#schAddGo', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => { const f = readScheduleForm(); const r = await api('api_addSchedule', f); closeModal(); await refresh(`Added · ${r.created} upcoming date(s) created`); })));
+}
+function cpPeople() {
+  const m = new Map(), today = TODAY();
+  const get = (id, name) => { if (!m.has(id)) { const e = empById(id) || {}; m.set(id, { id, name: clName(id, name), dept: e.Department || '', loc: e.Location || '', tasks: 0, paused: 0, pending: 0, overdue: 0, today: 0, done30: 0, missed30: 0 }); } return m.get(id); };
+  S.data.schedules.filter(s => s.company === company && !s.deleted && !s.ended).forEach(s => { const p = get(s.empId, s.name); if (s.active) p.tasks++; else p.paused++; if (!p.dept && s.dept) p.dept = s.dept; });
+  const from = addD(today, -30);
+  checklistRows().forEach(c => {
+    const p = get(c.empId, c.name);
+    if (c.status === 'Pending') { if (c.due < today) p.overdue++; else if (c.due === today) p.today++; else p.pending++; }
+    else if (c.due >= from && c.due < today) { if (c.status === 'Completed') p.done30++; else if (c.status === 'Not Done') p.missed30++; }
+  });
+  return [...m.values()].filter(p => p.tasks || p.paused || p.overdue || p.today || p.pending);
+}
+VIEWS['cl/people'] = el => {
+  if (S.f.clPerson && !cpPeople().some(p => p.id === S.f.clPerson)) S.f.clPerson = '';
+  return S.f.clPerson ? cpPerson(el, S.f.clPerson) : cpList(el);
+};
+function cpList(el) {
+  el.innerHTML = `<div class="card checklist-card">
+    <div class="lk-title">${company} Checklist — by employee</div>
+    <div class="muted" style="margin:-4px 0 12px">Click a person to see all their checklist tasks and dates — add, edit, pause or delete from there.</div>
+    <div class="subbar checklist-tools"><div class="inp-ic" style="min-width:240px;flex:1;max-width:380px">${ic('search')}<input class="inp outl" id="cpQ" placeholder="Search name or department" value="${esc(S.f.cpQ || '')}"></div></div>
+    <div id="cpl"></div></div>`;
+  const all = cpPeople().sort((a, b) => a.name.localeCompare(b.name));
+  const draw = () => {
+    const list = all.filter(p => has(p.name + ' ' + p.dept + ' ' + p.loc + ' ' + p.id, S.f.cpQ || ''));
+    $('#cpl').innerHTML = list.length ? `<div class="cp-grid">${list.map(p => `<button class="cp-card" data-cp="${esc(p.id)}">
+      <div class="cp-nm">${esc(p.name)}</div><div class="cp-sub">${esc([p.dept, p.id].filter(Boolean).join(' · '))}</div>
+      <div class="cp-st"><span><b class="num">${p.tasks}</b> task${p.tasks === 1 ? '' : 's'}${p.paused ? ` · ${p.paused} paused` : ''}</span>${p.today ? `<span class="st amber">${p.today} today</span>` : ''}${p.overdue ? `<span class="st red">${p.overdue} overdue</span>` : ''}</div>
+      <div class="cp-sub">Last 30 days: ${p.done30} done${p.missed30 ? `, <span style="color:var(--red)">${p.missed30} missed</span>` : ''}</div></button>`).join('')}</div><div class="pager">${list.length} people</div>`
+      : emptyState('users', 'Nobody found', 'Try another name.');
+  };
+  bindInput('cpQ', 'cpQ', draw);
+  $('#cpl').addEventListener('click', e => { const b = e.target.closest('[data-cp]'); if (!b) return; S.f.clPerson = b.dataset.cp; S.f.cpSch = ''; S.f.cpPage = 0; S.cpSel = new Set(); S.clSel.clear(); VIEWS['cl/people'](el); window.scrollTo(0, 0); });
+  draw();
+}
+function cpPerson(el, empId) {
+  const today = TODAY();
+  S.cpSel = S.cpSel || new Set();
+  if (!S.f.cpShow) S.f.cpShow = 'live';
+  if (!S.f.cpStat) S.f.cpStat = 'pending';
+  const p = cpPeople().find(x => x.id === empId) || { name: clName(empId), dept: '' };
+  const schAll = S.data.schedules.filter(s => s.company === company && s.empId === empId);
+  const rows = checklistRows().filter(c => c.empId === empId);
+  const bySch = {};
+  rows.forEach(c => { const b = bySch[c.sch] || (bySch[c.sch] = { done: 0, missed: 0, total: 0 }); if (c.status === 'Cancelled') return; if (c.due < today || c.status === 'Completed') { b.total++; if (c.status === 'Completed') b.done++; else b.missed++; } });
+  const live = schAll.filter(s => !s.deleted && !s.ended);
+  el.innerHTML = `<div class="card checklist-card">
+    <button class="back" data-cpback="1">${ic('back', 'sm')} All employees</button>
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:6px">
+      <div><div class="cp-title">${esc(p.name)}</div><div class="muted">${esc([p.dept, empId, company + ' Checklist'].filter(Boolean).join(' · '))}</div>
+        <div class="cp-st" style="margin-top:8px"><span><b class="num">${live.length}</b> recurring task${live.length === 1 ? '' : 's'}</span>${p.today ? `<span class="st amber">${p.today} due today</span>` : ''}${p.overdue ? `<span class="st red">${p.overdue} overdue</span>` : ''}<span class="muted">Last 30 days: ${p.done30 || 0} done, ${p.missed30 || 0} missed</span></div></div>
+      <div class="acts"><button class="btn c" data-cpadd="1">${ic('plus', 'sm')} Add task</button>${live.length ? `<button class="btn o red" data-cpdelall="1">${ic('trash', 'sm')} Delete all tasks</button>` : ''}</div></div>
+    <h3 class="cp-h">Recurring tasks <span class="muted" style="font-weight:400">— each one is a "kind" of task; deleting it removes it on every date</span></h3>
+    <div class="subbar checklist-tools">${segHtml('cpShow', S.f.cpShow, [['live', 'Running'], ['deleted', 'Deleted']])}</div>
+    <div class="bulkbar" id="cpBulk"></div><div id="cpS"></div>
+    <h3 class="cp-h" id="cpDates">Dates</h3>
+    <div class="subbar checklist-tools">${segHtml('cpStat', S.f.cpStat, [['pending', 'Pending'], ['done', 'Done'], ['missed', 'Not done'], ['deleted', 'Deleted'], ['all', 'All']])}<span id="cpSchF"></span></div>
+    <div class="bulkbar" id="cpDBulk"></div><div id="cpD"></div></div>`;
+  const drawS = () => {
+    const del = S.f.cpShow === 'deleted';
+    const list = (del ? schAll.filter(s => s.deleted) : live).sort((a, b) => a.task.localeCompare(b.task));
+    [...S.cpSel].forEach(id => { if (!list.some(s => s.id === id) || del) S.cpSel.delete(id); });
+    const allOn = !del && list.length && list.every(s => S.cpSel.has(s.id));
+    $('#cpBulk').innerHTML = S.cpSel.size ? `<b>${S.cpSel.size}</b> task${S.cpSel.size > 1 ? 's' : ''} selected<button class="btn o red sm" data-cpdelsel="1">${ic('trash', 'sm')} Delete on all dates</button><button class="btn ghost sm" data-cpclr="1">Clear</button>` : '';
+    $('#cpBulk').classList.toggle('on', !!S.cpSel.size);
+    $('#cpS').innerHTML = list.length ? `<div style="overflow-x:auto"><table class="tbl lk"><thead><tr>${del ? '' : `<th><input type="checkbox" class="ck" id="cpAll" ${allOn ? 'checked' : ''} title="Select all"></th>`}<th></th><th>Task</th><th>Repeats</th><th>Next due</th><th>Done so far</th><th></th></tr></thead><tbody>${list.map((s, i) => { const b = bySch[s.id] || { done: 0, missed: 0, total: 0 }; return `
+      <tr class="${S.cpSel.has(s.id) ? 'sel' : ''}" style="${s.active || del ? '' : 'opacity:.55'}">${del ? '' : `<td><input type="checkbox" class="ck" data-cps="${s.id}" ${S.cpSel.has(s.id) ? 'checked' : ''}></td>`}<td class="idx">${i + 1}.</td>
+      <td data-l="Task"><div class="task">${esc(s.task)}</div>${/CHECK/.test(s.notes) ? '<div class="sub"><span class="tag red">Please check</span></div>' : ''}</td>
+      <td data-l="Repeats">${esc(s.desc)}${s.end ? `<div class="sub">until ${dmy(s.end)}</div>` : ''}</td>
+      <td data-l="Next due" class="num" style="white-space:nowrap">${del ? '—' : s.active ? (s.next ? dmy(s.next) : '—') : '<span class="st gray">Paused</span>'}</td>
+      <td data-l="Done so far" class="num">${b.total ? `${b.done} / ${b.total}${b.missed ? ` <span style="color:var(--red)">(${b.missed} missed)</span>` : ''}` : '—'}</td>
+      <td>${del ? `<button class="btn o sm" data-act="schRestore" data-id="${s.id}">${ic('undo', 'sm')} Restore</button>` : `<div class="acts"><button class="btn ghost sm" data-cpsch="${s.id}" title="Show the dates of this task">Dates</button><button class="btn o sm" data-act="schEdit" data-id="${s.id}">${ic('edit', 'sm')} Edit</button><button class="icon-btn" data-act="schToggle" data-id="${s.id}" title="${s.active ? 'Pause' : 'Resume'}">${ic(s.active ? 'pause' : 'play', 'sm')}</button><button class="icon-btn" data-act="schDelete" data-id="${s.id}" title="Delete on all dates">${ic('trash', 'sm')}</button></div>`}</td></tr>`; }).join('')}</tbody></table></div>`
+      : emptyState('repeat', del ? 'No deleted tasks' : 'No recurring tasks', del ? '' : 'Add one with “Add task”.');
+  };
+  const drawD = () => {
+    const st = S.f.cpStat, sch = S.f.cpSch;
+    let list = rows.filter(c => (!sch || c.sch === sch) && (st === 'all' ? c.status !== 'Cancelled' : st === 'pending' ? c.status === 'Pending' : st === 'done' ? c.status === 'Completed' : st === 'missed' ? c.status === 'Not Done' : c.status === 'Cancelled'));
+    list.sort((a, b) => st === 'pending' ? a.due.localeCompare(b.due) : b.due.localeCompare(a.due));
+    const s1 = sch && schAll.find(s => s.id === sch);
+    $('#cpSchF').innerHTML = s1 ? `<span class="chip acc">Only: ${esc(s1.task.split('\n')[0].slice(0, 60))} <button class="icon-btn" data-cpsch="" title="Show all tasks" style="margin-left:4px">✕</button></span>` : '';
+    const per = 100, pages = Math.max(1, Math.ceil(list.length / per));
+    if ((S.f.cpPage || 0) >= pages) S.f.cpPage = 0;
+    const from = (S.f.cpPage || 0) * per, slice = list.slice(from, from + per);
+    const vis = new Set(list.map(c => c.id)); [...S.clSel].forEach(id => { if (!vis.has(id)) S.clSel.delete(id); });
+    const canSel = st !== 'deleted', allOn = canSel && slice.length && slice.every(c => S.clSel.has(c.id));
+    $('#cpDBulk').innerHTML = S.clSel.size ? `<b>${S.clSel.size}</b> date${S.clSel.size > 1 ? 's' : ''} selected<button class="btn o red sm" data-act="clBulkDel">${ic('trash', 'sm')} Delete selected dates</button><button class="btn ghost sm" data-cpdclr="1">Clear</button>` : '';
+    $('#cpDBulk').classList.toggle('on', !!S.clSel.size);
+    $('#cpD').innerHTML = list.length ? `<div style="overflow-x:auto"><table class="tbl lk"><thead><tr>${canSel ? `<th><input type="checkbox" class="ck" id="cpDAll" ${allOn ? 'checked' : ''} title="Select this page"></th>` : ''}<th>Due</th><th>Task</th><th>Freq</th><th>Status</th><th></th></tr></thead><tbody>${slice.map(c => `
+      <tr class="${S.clSel.has(c.id) ? 'sel' : ''}">${canSel ? `<td><input type="checkbox" class="ck" data-cpd="${c.id}" ${S.clSel.has(c.id) ? 'checked' : ''}></td>` : ''}
+      <td data-l="Due" class="num" style="white-space:nowrap">${dmy(c.due)}${c.movedFrom ? `<div class="sub">moved from ${dmy(c.movedFrom)}</div>` : ''}</td>
+      <td data-l="Task"><div class="task">${esc(c.task)}</div>${c.status === 'Cancelled' && c.deletedReason ? `<div class="sub">${esc(c.deletedReason)}</div>` : ''}</td><td data-l="Freq">${esc(c.freq)}</td>
+      <td data-l="Status">${statusOf(c)}${c.status === 'Completed' ? `<div class="sub">${fmtDT(c.actual)}</div>` : ''}</td>
+      <td><div class="acts">${c.status === 'Cancelled' ? `<button class="btn o sm" data-act="clRestore" data-id="${c.id}">${ic('undo', 'sm')} Restore</button>` : `${c.status === 'Pending' ? (c.due <= today ? `<button class="btn o sm" data-act="clDone" data-id="${c.id}">${ic('check', 'sm')} Done</button>` : '<span class="faint">upcoming</span>') : c.status === 'Completed' ? (c.proof ? proofLink(c.proof) : `<button class="btn ghost sm" data-act="clReopen" data-id="${c.id}">Reopen</button>`) : ''}<button class="icon-btn" data-act="clEdit" data-id="${c.id}" title="Edit (date, doer, task)">${ic('edit', 'sm')}</button><button class="icon-btn" data-act="clDelete" data-id="${c.id}" title="Delete">${ic('trash', 'sm')}</button>`}</div></td></tr>`).join('')}</tbody></table></div>
+      ${pages > 1 ? `<div class="pager"><span class="num">${from + 1} - ${Math.min(from + per, list.length)} / ${list.length}</span><button class="icon-btn" data-cppg="-1" ${S.f.cpPage === 0 ? 'disabled' : ''}>${ic('left')}</button><button class="icon-btn" data-cppg="1" ${S.f.cpPage >= pages - 1 ? 'disabled' : ''}>${ic('right')}</button></div>` : `<div class="pager">${list.length} date${list.length > 1 ? 's' : ''}</div>`}`
+      : emptyState('done', 'Nothing here', st === 'pending' ? 'No pending date. 🎉' : 'Try another filter.');
+  };
+  bindSeg('cpShow', 'cpShow', drawS);
+  bindSeg('cpStat', 'cpStat', () => { S.f.cpPage = 0; S.clSel.clear(); drawD(); });
+  el.querySelector('.checklist-card').addEventListener('click', e => {
+    const t = e.target;
+    if (t.closest('[data-cpback]')) { S.f.clPerson = ''; S.clSel.clear(); VIEWS['cl/people'](el); return; }
+    if (t.closest('[data-cpadd]')) return openScheduleAddModal(empId);
+    if (t.closest('[data-cpdelall]')) return schDeleteDialog(live.map(s => s.id));
+    if (t.closest('[data-cpdelsel]')) return schDeleteDialog([...S.cpSel]);
+    if (t.closest('[data-cpclr]')) { S.cpSel.clear(); return drawS(); }
+    if (t.closest('[data-cpdclr]')) { S.clSel.clear(); return drawD(); }
+    const sb = t.closest('[data-cpsch]');
+    if (sb) { S.f.cpSch = sb.dataset.cpsch; S.f.cpPage = 0; S.clSel.clear(); if (S.f.cpSch && S.f.cpStat === 'pending' && !rows.some(c => c.sch === S.f.cpSch && c.status === 'Pending')) { S.f.cpStat = 'all'; $$('#cpStat button').forEach(x => x.classList.toggle('on', x.dataset.k === 'all')); } drawD(); if (S.f.cpSch) $('#cpDates').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+    const pg = t.closest('[data-cppg]');
+    if (pg) { S.f.cpPage = Math.max(0, (S.f.cpPage || 0) + Number(pg.dataset.cppg)); drawD(); }
+  });
+  el.querySelector('.checklist-card').addEventListener('change', e => {
+    const x = e.target;
+    if (x.id === 'cpAll') { $$('#cpS [data-cps]').forEach(b => { if (x.checked) S.cpSel.add(b.dataset.cps); else S.cpSel.delete(b.dataset.cps); }); drawS(); }
+    else if (x.dataset.cps) { if (x.checked) S.cpSel.add(x.dataset.cps); else S.cpSel.delete(x.dataset.cps); drawS(); }
+    else if (x.id === 'cpDAll') { $$('#cpD [data-cpd]').forEach(b => { if (x.checked) S.clSel.add(b.dataset.cpd); else S.clSel.delete(b.dataset.cpd); }); drawD(); }
+    else if (x.dataset.cpd) { if (x.checked) S.clSel.add(x.dataset.cpd); else S.clSel.delete(x.dataset.cpd); drawD(); }
+  });
+  drawS(); drawD();
+}
 
 VIEWS['cl/history'] = el => {
   const F = lkFilters('h');

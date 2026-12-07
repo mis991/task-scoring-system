@@ -356,10 +356,10 @@ function api_setScheduleActive(token, id, active) {
 const SCH_DEL_TAG = 'Recurring task deleted';
 
 /** The dates of one recurring task: upcoming = pending from today on (removed with the rule); history = done, missed or overdue ones. */
-function schItems_(id) {
+function schItems_(id, rows) {
   const today = todayYmd_();
   const up = [], hist = [];
-  readAll_(SHEET.CL).forEach(function (c) {
+  (rows || readAll_(SHEET.CL)).forEach(function (c) {
     if (String(c.ScheduleID) !== String(id) || ['Pending', 'Completed', 'Not Done'].indexOf(String(c.Status)) < 0) return;
     (c.Status === 'Pending' && String(c.DueDay || ymd_(c.Planned)) >= today ? up : hist).push(c);
   });
@@ -376,27 +376,38 @@ function schItems_(id) {
 function api_deleteSchedule(token, id, opts) {
   requireAdmin_(token);
   opts = opts || {};
+  const ids = (Array.isArray(id) ? id : [id]).map(String).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+  if (!ids.length) throw new Error('No recurring task selected.');
+  if (ids.length > 500) throw new Error('Maximum 500 recurring tasks at once.');
   const reason = String(opts.reason || '').trim().slice(0, 300);
+  const rowsOf = function () {
+    return ids.map(function (x) { const row = findRow_(SHEET.SCH, x); if (!row) throw new Error('Recurring task not found — refresh the page.'); return { id: x, row: row, s: getObj_(SHEET.SCH, row) }; });
+  };
   if (opts.preview) {
-    const row = findRow_(SHEET.SCH, id);
-    if (!row) throw new Error('Recurring task not found.');
-    const s = getObj_(SHEET.SCH, row), it = schItems_(id);
-    return { id: String(id), task: s.Task, name: s.Name, desc: describeRule_(ruleOf_(s)), upcoming: it.up.length, history: it.hist.length, deleted: String(s.Active) === 'Deleted' };
+    const list = rowsOf(), all = readAll_(SHEET.CL);
+    let up = 0, hist = 0;
+    list.forEach(function (r) { const it = schItems_(r.id, all); up += it.up.length; hist += it.hist.length; });
+    const s = list[0].s;
+    return { id: ids[0], count: ids.length, task: s.Task, name: s.Name, desc: describeRule_(ruleOf_(s)), upcoming: up, history: hist, deleted: String(s.Active) === 'Deleted' };
   }
   return withLock_(function () {
-    const row = findRow_(SHEET.SCH, id);
-    if (!row) throw new Error('Recurring task not found.');
-    const it = schItems_(id);
-    if (opts.past && it.hist.length && reason.length < 3) throw new Error('Please write a reason — deleting past dates changes the EM Score.');
-    updateObj_(SHEET.SCH, row, { Active: 'Deleted', UpdatedAt: new Date() });
-    syncChecklist_(id);
-    let past = 0;
-    if (opts.past) {
-      const now = new Date();
-      schItems_(id).hist.forEach(function (c) { updateObj_(SHEET.CL, c._row, { Status: 'Cancelled', PrevStatus: c.Status, DeletedAt: now, DeletedReason: SCH_DEL_TAG + (reason ? ': ' + reason : '') }); past++; });
-    }
-    log_('App', 'SCH_DELETE', id, it.up.length + ' upcoming removed' + (opts.past ? ' · ' + past + ' past deleted' : '') + (reason ? ' · ' + reason : ''));
-    return { ok: true, upcoming: it.up.length, past: past };
+    const list = rowsOf(), all = readAll_(SHEET.CL);
+    const its = list.map(function (r) { return schItems_(r.id, all); });
+    const hist = its.reduce(function (n, it) { return n + it.hist.length; }, 0);
+    if (opts.past && hist && reason.length < 3) throw new Error('Please write a reason — deleting past dates changes the EM Score.');
+    let up = 0, past = 0;
+    const now = new Date();
+    // past dates first (rows stay where they are), then the rule stops and its upcoming rows are removed
+    list.forEach(function (r, i) {
+      const it = its[i];
+      up += it.up.length;
+      if (opts.past) it.hist.forEach(function (c) { updateObj_(SHEET.CL, c._row, { Status: 'Cancelled', PrevStatus: c.Status, DeletedAt: now, DeletedReason: SCH_DEL_TAG + (reason ? ': ' + reason : '') }); });
+      if (opts.past) past += it.hist.length;
+      updateObj_(SHEET.SCH, r.row, { Active: 'Deleted', UpdatedAt: now });
+      log_('App', 'SCH_DELETE', r.id, it.up.length + ' upcoming removed' + (opts.past ? ' · ' + it.hist.length + ' past deleted' : '') + (reason ? ' · ' + reason : ''));
+    });
+    list.forEach(function (r) { syncChecklist_(r.id); });
+    return { ok: true, count: list.length, upcoming: up, past: past };
   });
 }
 
