@@ -1,7 +1,7 @@
 /**
  * EM SCORE — every system calculated here, from raw rows (plan: EM-SCORE-PLAN.md, agreed 3 Dec 2026)
  * --------------------------------------------------------------------
- *   per person, per period, per system (PC Checklist · D2C FMS · Hiring & Induction · Firing FMS · Delegation):
+ *   per person, per period, per system (PC Checklist · D2C FMS · Hiring & Induction · Firing FMS · Sales / Purchase Rejection FMS · Delegation):
  *     Assigned   = planned inside the period, Monday–Saturday only (nothing planned on a Sunday counts)
  *                  Last Week: Monday 00:00 … before Sunday 00:00 · Last Month: 1st … last day
  *                  This Week / This Month: up to today — a task due today counts once it is done
@@ -184,9 +184,10 @@ function emStats_(n) {
 }
 
 /** FMS systems (80%) and every system's name. */
-const EM_FMS_SYS = ['cl', 'd2c', 'hiring', 'firing'];
-const EM_SYS = ['cl', 'd2c', 'hiring', 'firing', 'del'];
-const EM_SYS_NAME = { cl: 'PC Checklist', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', del: 'Delegation' };
+const EM_FMS_ONLY = ['d2c', 'hiring', 'firing', 'srej', 'prej'];   // the FMS sheets (Fms.gs); Sales / Purchase Rejection added 7 Dec 2026
+const EM_FMS_SYS = ['cl'].concat(EM_FMS_ONLY);
+const EM_SYS = EM_FMS_SYS.concat(['del']);
+const EM_SYS_NAME = { cl: 'PC Checklist', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', del: 'Delegation' };
 
 /** Locations scored on Delegation only. */
 function emNoFms_(loc) { return loc === 'Delegation'; }   // AI Automation is scored like Office (decided 5 Dec 2026)
@@ -210,7 +211,7 @@ function emClScore_(loc, stats) { return emNoFms_(loc) || !stats.cl ? 'N/A' : em
 /** FMS score = average of the D2C / Hiring / Firing scores with a step due (not rounded); none → N/A. */
 function emFmsOnly_(loc, stats) {
   if (emNoFms_(loc)) return 'N/A';
-  const sc = ['d2c', 'hiring', 'firing'].map(function (k) { return stats[k] ? emSysScore_(stats[k]) : 'N/A'; }).filter(emNum_);
+  const sc = EM_FMS_ONLY.map(function (k) { return stats[k] ? emSysScore_(stats[k]) : 'N/A'; }).filter(emNum_);
   return sc.length ? sc.reduce(function (s, v) { return s + v; }, 0) / sc.length : 'N/A';
 }
 
@@ -552,7 +553,7 @@ function emCompute_(key, opts) {
   });
   (data.fms || []).forEach(function (f) {   // D2C / Hiring / Firing steps (FmsSteps); a step whose planned date could not be read is listed by Fms.gs, not scored
     const sys = String(f.Sys), planned = asDate(f.Planned);
-    if (!planned || ['d2c', 'hiring', 'firing'].indexOf(sys) < 0) return;
+    if (!planned || EM_FMS_ONLY.indexOf(sys) < 0) return;
     take(sys, f.EmpID, ymd_(planned), planned, asDate(f.Actual), f.Step, f.Ref);
   });
 
@@ -596,7 +597,7 @@ function emCompute_(key, opts) {
     else if (fmsSys.length) { wc = ''; wot = ''; }                             // no checklist but another FMS (D2C people)
     else { wc = 'N/A'; wot = 'N/A'; }
     const other = {};
-    ['d2c', 'hiring', 'firing'].forEach(function (k) { other[k] = { wc: st[k].wc, wot: st[k].wc === 'N/A' ? 'N/A' : st[k].wot }; });
+    EM_FMS_ONLY.forEach(function (k) { other[k] = { wc: st[k].wc, wot: st[k].wc === 'N/A' ? 'N/A' : st[k].wot }; });
     const delAvg = st.del.score;
     // systems that apply to this person (page / sheet show the others as blank): checklist (not D2C staff), their FMS sheets, delegation
     const systems = noFms ? ['del'] : EM_SYS.filter(function (k) {
@@ -611,7 +612,13 @@ function emCompute_(key, opts) {
       items: opts.items ? x.items.sort(function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : 0; }) : undefined,
     };
   };
-  EM_MASTER.forEach(function (m) { if (removedEmployee_(m[0]) || EM_SAME_PERSON[m[0]]) return; seen[m[0]] = 1; rows.push(make(m[0], m[1], (byId[m[0]] && byId[m[0]].Location) || m[2], true)); });
+  const renamed = opts.renamed || emNameEdited_();   // names corrected in the app replace the Master doer name
+  EM_MASTER.forEach(function (m) {
+    if (removedEmployee_(m[0]) || EM_SAME_PERSON[m[0]]) return;
+    seen[m[0]] = 1;
+    const e = byId[m[0]];
+    rows.push(make(m[0], renamed[m[0]] && e && e.Name ? e.Name : m[1], (e && e.Location) || m[2], true));
+  });
   emps.forEach(function (e) {
     const id = String(e.EmpID);
     if (removedEmployee_(id) || seen[id] || EM_SAME_PERSON[id]) return;
@@ -787,8 +794,10 @@ function api_emWriteSheets(token) {
 /** Columns of the EM sheet tabs and of the Excel download (same order). WC = Work Completion, WOT = Work Done On Time. */
 const EM_HEAD = ['EmpID', 'Name', 'Location', 'Final Score', 'Checklist + FMS (80%)', 'Delegation (20%)', 'Number of Tasks Assigned', 'Number of Tasks Completed', 'Status',
   'Checklist WC', 'Checklist WOT', 'D2C WC', 'D2C WOT', 'Hiring WC', 'Hiring WOT', 'Firing WC', 'Firing WOT', 'Delegation WC', 'Delegation WOT',
-  'Checklist Score', 'FMS Score', 'On Time', 'Delayed', 'Pending'];   // columns 1–19 keep their place; 20–24 added 4 Dec 2026
-const EM_HEAD_SCORE = [3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];   // 0-based columns holding scores (red when negative)
+  'Checklist Score', 'FMS Score', 'On Time', 'Delayed', 'Pending',
+  'Sales Rejection WC', 'Sales Rejection WOT', 'Purchase Rejection WC', 'Purchase Rejection WOT'];   // columns 1–19 keep their place; 20–24 added 4 Dec 2026, 25–28 on 7 Dec 2026
+const EM_HEAD_SCORE = [3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 24, 25, 26, 27];
+const EM_HEAD_SYS = ['cl', 'd2c', 'hiring', 'firing', 'del'];   // systems in columns 10–19 (in this order); later systems are appended at the end   // 0-based columns holding scores (red when negative)
 
 /** Never write into the original EM Scoring Dashboard (it is read only). */
 function emIsOriginal_(id) { return !!id && (id === EM_SOURCE_DEFAULT_ID || id === emSourceId_()); }
@@ -879,8 +888,10 @@ function emSysCells_(x, k) {
 /** One row of the main tab, in EM_HEAD order. */
 function emRowValues_(x) {
   let v = [x.empId, x.name, x.location, emCell_(x.final), emCell_(x.fms), emCell_(x.delAvg), emCell_(x.assigned), emCell_(x.completed), x.icon || ''];
-  EM_SYS.forEach(function (k) { v = v.concat(emSysCells_(x, k)); });
-  return v.concat([emCell_(x.clScore), emCell_(x.fmsScore), emCell_(x.onTime), emCell_(x.delayed), emCell_(x.pending)]);
+  EM_HEAD_SYS.forEach(function (k) { v = v.concat(emSysCells_(x, k)); });
+  v = v.concat([emCell_(x.clScore), emCell_(x.fmsScore), emCell_(x.onTime), emCell_(x.delayed), emCell_(x.pending)]);
+  EM_SYS.filter(function (k) { return EM_HEAD_SYS.indexOf(k) < 0; }).forEach(function (k) { v = v.concat(emSysCells_(x, k)); });
+  return v;
 }
 
 function emWriteMain_(ss, name, r, live) {
@@ -978,11 +989,11 @@ function emWriteAbout_(ss) {
     ['ZV Steels — EM Score (live)'],
     ['Written automatically by ZV Task Hub. Changes made here are overwritten — correct data in the app.'],
     [''],
-    ['HOW EACH SYSTEM IS SCORED  (systems: PC Checklist, D2C FMS, Hiring & Induction, Firing FMS, Delegation)'],
+    ['HOW EACH SYSTEM IS SCORED  (systems: PC Checklist, D2C FMS, Hiring & Induction, Firing FMS, Sales Rejection FMS, Purchase Rejection FMS, Delegation)'],
     ['Work Completion = ROUND(tasks completed ÷ tasks planned × 100 − 100, 2)'],
     ['Work Done On Time = ROUND(tasks done at / before the planned date AND time ÷ tasks completed × 100 − 100, 2)  (N/A when nothing was done)'],
     ['System score = (Work Completion + Work Done On Time) ÷ 2   (an N/A on-time counts as 0, so nothing done = −50)'],
-    ['Checklist score = the PC Checklist score · FMS score = AVERAGE of the person’s D2C / Hiring / Firing scores (the ones with steps in that period)'],
+    ['Checklist score = the PC Checklist score · FMS score = AVERAGE of the person’s D2C / Hiring / Firing / Sales Rejection / Purchase Rejection scores (the ones with steps in that period)'],
     ['Delegation (20%) = the Delegation system score'],
     ['Delegation: a week-shifted task (REVISE) counts as assigned and NOT done in the week it was due; the new date is scored again. Tasks of the old Delegation app marked done count as done on time on their planned date (the old app kept no completion day).'],
     ['Final Score = Checklist 40% + FMS 40% + Delegation 20%  ·  Checklist + Delegation or FMS + Delegation → 80% / 20%  ·  Checklist + FMS → 50% / 50%  ·  only one part → that one  ·  location Delegation → Delegation only'],
@@ -1000,11 +1011,60 @@ function emWriteAbout_(ss) {
     [''],
     ['WHERE THE NUMBERS COME FROM'],
     ['PC Checklist (Office, Factory, ALCO Office, ALCO Factory) + Delegation: this app (every task, every minute).'],
-    ['D2C FMS (Veena, Tabassum, Sarika), Hiring & Induction, Firing FMS (Tasneem): every step of their FMS Google Sheets, read (never changed) every 10 minutes.'],
+    ['D2C FMS (Veena, Tabassum, Sarika), Hiring & Induction, Firing FMS (Tasneem), Sales / Purchase Rejection FMS (Avishkar): every step of their FMS Google Sheets, read (never changed) every 10 minutes.'],
     ['Manual corrections are listed in "EM Corrections" with the reason; the EmpID cell of a corrected person is purple.'],
     [''],
     ['Tabs: EM Score (Last Week) · EM Score (This Week) · EM Score (This Month) · EM Score (Last Month) · EM Score Detail · EM Corrections'],
   ];
   sh.getRange(1, 1, lines.length, 1).setValues(lines);
   emFmt_(function () { sh.getRange(1, 1).setFontWeight('bold').setFontSize(14); [4, 16, 23].forEach(function (r) { sh.getRange(r, 1).setFontWeight('bold'); }); sh.setColumnWidth(1, 1100); });
+}
+
+/* ------------------------------ commitments ------------------------------ */
+
+/**
+ * Every person commits to the EM Score they will reach next week (Old vs New tab). Week = Monday (yyyy-MM-dd) of the
+ * committed week, Target = −100 … 0. One row per person and week: committing again changes it. Set by HR / Director
+ * now; built so an employee login can set its own later.
+ */
+function emCommitWeeks_(today) {
+  today = today || todayYmd_();
+  const monday = addDays_(today, 1 - isoWeekday_(today));
+  return { last: addDays_(monday, -7), week: monday, next: addDays_(monday, 7) };
+}
+
+function emCommitToClient_(c) {
+  return { empId: String(c.EmpID), name: c.Name, week: String(c.Week), target: Number(c.Target), note: String(c.Note || ''), by: String(c.CreatedBy || ''), at: stamp_(c.UpdatedAt || c.CreatedAt) };
+}
+
+function api_emCommits(token) {
+  requireAdmin_(token);
+  const W = emCommitWeeks_();
+  const from = addDays_(W.week, -56);
+  return { weeks: W, list: readAll_(SHEET.COMMIT).filter(function (c) { return String(c.Week) >= from; }).map(emCommitToClient_) };
+}
+
+/** f = {empId, week (a Monday, this week or later), target (−100 … 0), note} · target '' = remove the commitment */
+function api_emCommit(token, f) {
+  requireAdmin_(token);
+  f = f || {};
+  return withLock_(function () {
+    const emp = getEmployee_(String(f.empId || ''));
+    if (!emp) throw new Error('Person not found — refresh the page and try again.');
+    const W = emCommitWeeks_(), week = String(f.week || W.next);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(week) || isoWeekday_(week) !== 1) throw new Error('Choose the Monday of the committed week.');
+    if (week < W.week) throw new Error('Only this week or a later week can be committed.');
+    const old = readAll_(SHEET.COMMIT).filter(function (c) { return String(c.EmpID) === String(emp.EmpID) && String(c.Week) === week; })[0];
+    if (f.target === '' || f.target == null) {
+      if (old) { sh_(SHEET.COMMIT).deleteRow(old._row); log_('App', 'EM_COMMIT_DEL', String(emp.EmpID), week); }
+      return { removed: true, empId: String(emp.EmpID), week: week };
+    }
+    const target = Number(f.target);
+    if (!isFinite(target) || target < -100 || target > 0) throw new Error('The committed score must be between −100 and 0 (0 = best).');
+    const rec = { EmpID: String(emp.EmpID), Name: emp.Name, Week: week, Target: emRound_(target), Note: String(f.note || '').trim().slice(0, 300), UpdatedAt: new Date() };
+    if (old) updateObj_(SHEET.COMMIT, old._row, rec);
+    else { rec.CreatedAt = new Date(); rec.CreatedBy = 'App'; appendRows_(SHEET.COMMIT, [rec]); }
+    log_('App', 'EM_COMMIT', String(emp.EmpID), week + ' → ' + rec.Target + (rec.Note ? ' · ' + rec.Note : ''));
+    return emCommitToClient_(Object.assign({}, old || {}, rec));
+  });
 }

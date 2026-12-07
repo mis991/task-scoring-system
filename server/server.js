@@ -180,8 +180,9 @@ const server = http.createServer(async (req, res) => {
         let out = await run(fn, args);
         const ref = fn === 'api_emScore' && references[args[1]];
         if (ref && ref.period.from === out.period.from && ref.period.to === out.period.to) {
+          const names = new Map(out.rows.map(row => [row.empId, row.name]));   // a name corrected later is shown in the saved report too
           out = { ...ref, sheetUrl: out.sheetUrl, reference: true };
-          out.rows = out.rows.map(row => rt.ctx.applyEmScoreExclusions_(structuredClone(row)));
+          out.rows = out.rows.map(row => rt.ctx.applyEmScoreExclusions_(Object.assign(structuredClone(row), names.has(row.empId) ? { name: names.get(row.empId) } : {})));
         }
         return send(res, 200, 'application/json', JSON.stringify({ ok: true, result: out === undefined ? null : out }));
       } catch (e) {

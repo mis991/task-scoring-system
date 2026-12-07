@@ -44,9 +44,9 @@ let n = 0;
 const t = (name, fn) => { fn(); n++; console.log('ok', n, name); };
 
 /* ---------- config ---------- */
-t('config: 5 sources, step columns', () => {
+t('config: 7 sources, step columns', () => {
   const S = plain(rt.evalJs('FMS_SOURCES'));
-  assert.strictEqual(S.length, 5);
+  assert.strictEqual(S.length, 7);
   const hir = src('hiring')[0], fir = src('firing')[0];
   assert.strictEqual(hir.steps.length, 19);
   assert.deepStrictEqual(hir.steps[0].slice(1), ['V', 'W']);
@@ -55,6 +55,9 @@ t('config: 5 sources, step columns', () => {
   assert.deepStrictEqual(fir.steps[8].slice(1), ['AS', 'AT']);
   assert.deepStrictEqual(src('d2c').map(s => s.empId), ['ID-25', 'ID-26', 'ID-27']);
   assert.deepStrictEqual(src('d2c')[2].steps[0].slice(1), ['L', 'M']);
+  // Rejection FMS (Avishkar): columns from each sheet's Steps Directory; Sales Rejection = only Avishkar's own steps
+  assert.deepStrictEqual(src('srej').map(s => [s.empId, s.firstRow, s.steps.map(x => x[1] + x[2]).join(' ')]), [['ID-20', 10, 'YZ AIAJ BCBD']]);
+  assert.deepStrictEqual(src('prej').map(s => [s.empId, s.firstRow, s.steps.map(x => x[1] + x[2]).join(' ')]), [['ID-20', 10, 'LM VW AEAF ANAO AVAW BDBE BLBM']]);
 });
 
 /* ---------- dates ---------- */
@@ -94,6 +97,9 @@ books[H.id] = sheet([
 books[src('d2c')[1].id] = sheet([]);
 books[src('d2c')[2].id] = sheet([]);
 books[src('firing')[0].id] = sheet([]);
+books[src('srej')[0].id] = sheet([]);
+// Purchase Rejection: step 1 in L / M, step 2 in V / W (created B)
+books[src('prej')[0].id] = sheet([row('PR-1', { B: '20/11/2026 10:00:00', L: '23/11/2026 19:00:00', M: '23/11/2026 12:00:00', V: '24/11/2026 19:00:00' })]);
 
 const steps = () => rt.evalJs('readAll_(SHEET.FMS)').map(o => ({ key: o.Key, sp: o.SheetPlanned ? iso(o.SheetPlanned) : '', p: o.Planned ? iso(o.Planned) : '', a: o.Actual ? iso(o.Actual) : '', note: o.Note }));
 const prop = k => rt.evalJs('PropertiesService.getScriptProperties().getProperty(' + JSON.stringify(k) + ')');
@@ -119,7 +125,8 @@ t('refresh reads every source and writes FmsSteps', () => {
   assert.strictEqual(by('hiring|ID-9|AE-1|1').note, '');
   assert.match(by('hiring|ID-9|AE-2|1').note, /planned before the row was created; done before the row was created/);
   assert.strictEqual(by('hiring|ID-9|AE-2|19').p, '2026-11-29T19:00');  // Sunday NOT moved for Hiring
-  assert.strictEqual(s.length, 7 + 3);
+  assert.deepStrictEqual([by('prej|ID-20|PR-1|1').p, by('prej|ID-20|PR-1|1').a, by('prej|ID-20|PR-1|2').p, by('prej|ID-20|PR-1|2').a], ['2026-11-23T19:00', '2026-11-23T12:00', '2026-11-24T19:00', '']);
+  assert.strictEqual(s.length, 7 + 3 + 2);
 });
 
 t('no change → FmsSteps not rewritten, EM not marked dirty', () => {

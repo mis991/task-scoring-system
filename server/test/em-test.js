@@ -221,14 +221,15 @@ t('systems that apply to each person (blank columns for the others)', () => {
   assert.deepStrictEqual(r.row('ID-43').systems, ['del']);                            // Delegation location
 });
 
-t('sheet row: 24 columns (1–19 as before), scores, status, WC / WOT per system, Checklist / FMS score, on time / delayed / pending', () => {
+t('sheet row: 28 columns (1–19 as before, Sales / Purchase Rejection appended at the end), scores, status, WC / WOT per system, Checklist / FMS score, on time / delayed / pending', () => {
   const data = { fms: [fms('d2c', 'ID-25', '2026-11-24 19:00', '2026-11-24 10:00'), fms('d2c', 'ID-25', '2026-11-25 19:00', '')], del: [del('ID-25', '2026-11-24', '2026-11-24 09:00')] };
   const x = C.emCompute_('last', { today: TODAY, data: Object.assign({ cl: [], adj: [], emps: [] }, data) }).rows.find(y => y.empId === 'ID-25');
   const v = plain(C.emRowValues_(x)), head = plain(rt.evalJs('EM_HEAD'));
-  assert.strictEqual(head.length, 24);
-  assert.strictEqual(v.length, 24);
+  assert.strictEqual(head.length, 28);
+  assert.strictEqual(v.length, 28);
   // D2C WC −50, WOT 0 → FMS −25 · Delegation 0 · Final −25 × 0.8 + 0 = −20 · tasks D2C 2 + Delegation 1 = 3, done 2 (both on time), 1 pending → "!"
-  assert.deepStrictEqual(v.slice(3), [-20, -25, 0, 3, 2, '!', '', '', -50, 0, '', '', '', '', 0, 0, 'N/A', -25, 2, 0, 1]);
+  assert.deepStrictEqual(v.slice(3), [-20, -25, 0, 3, 2, '!', '', '', -50, 0, '', '', '', '', 0, 0, 'N/A', -25, 2, 0, 1, '', '', '', '']);
+  assert.deepStrictEqual(head.slice(24), ['Sales Rejection WC', 'Sales Rejection WOT', 'Purchase Rejection WC', 'Purchase Rejection WOT']);
 });
 
 t('sheet tabs: one per period (Last Month included) + detail, written into the database; live sheet off', () => {
@@ -238,7 +239,7 @@ t('sheet tabs: one per period (Last Month included) + detail, written into the d
   const names = rt.sheetNames();
   ['EM Score (Last Week)', 'EM Score (This Week)', 'EM Score (This Month)', 'EM Score (Last Month)', 'EM Score Detail', 'EM Corrections'].forEach(n => assert.ok(names.includes(n), n));
   const sh = rt.ctx.SpreadsheetApp.getActive().getSheetByName('EM Score (Last Month)');
-  assert.deepStrictEqual(plain(sh.getRange(4, 1, 1, 24).getValues()[0]), plain(rt.evalJs('EM_HEAD')));
+  assert.deepStrictEqual(plain(sh.getRange(4, 1, 1, 28).getValues()[0]), plain(rt.evalJs('EM_HEAD')));
   assert.match(String(sh.getRange(1, 1).getValues()[0][0]), /Last Month \(01 Nov 2026 – 30 Nov 2026\)/);
   const det = rt.ctx.SpreadsheetApp.getActive().getSheetByName('EM Score Detail');
   assert.strictEqual(det.getRange(1, 1, 1, 40).getValues()[0][6], 'PC Checklist Assigned');
@@ -569,6 +570,53 @@ t('checklist: tasks marked red in the old Task List are stopped (rule Ended, eve
   assert.deepStrictEqual(plain(rt.call('stopRedChecklist_', [])).itemsCancelled, 0);   // running it again changes nothing
   // the seed marks a red task as ended from the start
   assert.deepStrictEqual([C.clIsStopped_('', 'Gauri', 'daily update on the No RM Sheet', 'D'), C.clIsStopped_('', 'Mustan', '2009 income tax followup', 'W')], [true, false]);
+});
+
+t('name corrected in the app: every row of the person follows, other people and the old-app cells stay; EM shows the new name', () => {
+  rt.evalJs('ensureSchema_()');
+  rt.evalJs("appendRows_(SHEET.EMP, [{ EmpID: 'ID-4', Name: 'Abdul R', DelegationName: 'Abdul R', ChecklistName: 'Abdul', Email: 'abdul@example.com', Department: 'Accounts', Location: 'Office', Active: true }," +
+    " { EmpID: 'ID-5', Name: 'Mangesh Margaj', DelegationName: 'Mangesh Margaj', ChecklistName: 'Mangesh', Email: 'mangesh@example.com', Location: 'Office', Active: true }])");
+  rt.evalJs("appendRows_(SHEET.DEL, [{ TaskID: 'NT1', EmpID: 'ID-4', Name: 'Abdul R', DelegationName: 'Abdul R', Email: 'abdul@example.com', Task: 'old', Status: 'Completed', OldName: 'Abdul' }," +
+    " { TaskID: 'NT2', EmpID: 'ID-4', Name: 'Abdul R', DelegationName: 'Abdul R', Email: 'abdul@example.com', Task: 'new', Status: 'Pending' }," +
+    " { TaskID: 'NT3', EmpID: 'ID-5', Name: 'Mangesh Margaj', DelegationName: 'Mangesh Margaj', Task: 'other', Status: 'Pending' }])");
+  rt.evalJs("appendRows_(SHEET.CL, [{ 'Task ID': 'NC1', EmpID: 'ID-4', Name: 'Abdul', Task: 'x', Status: 'Completed', DueDay: '2026-11-24' }])");
+  const names = () => JSON.parse(rt.evalJs("JSON.stringify(readAll_(SHEET.DEL).filter(function (t) { return /^NT/.test(t.TaskID); }).map(function (t) { return [t.TaskID, t.Name, t.DelegationName, t.OldName || ''] }))"));
+  // a save that changes only the email leaves the names of old rows alone
+  rt.call('api_saveEmployee', ['', { _existing: true, EmpID: 'ID-4', Name: 'Abdul R', DelegationName: 'Abdul R', ChecklistName: 'Abdul', Email: 'abdul2@example.com', Location: 'Office', Active: true }]);
+  assert.strictEqual(rt.evalJs("String(emNameEdited_()['ID-4'] || '')"), '');
+  rt.call('api_saveEmployee', ['', { _existing: true, EmpID: 'ID-4', Name: 'Abdul Rehman', DelegationName: 'Abdul Rehman', ChecklistName: 'Abdul', Email: 'abdul2@example.com', Location: 'Office', Active: true }]);
+  assert.deepStrictEqual(names(), [['NT1', 'Abdul Rehman', 'Abdul Rehman', 'Abdul'], ['NT2', 'Abdul Rehman', 'Abdul Rehman', ''], ['NT3', 'Mangesh Margaj', 'Mangesh Margaj', '']]);
+  assert.strictEqual(rt.evalJs("readAll_(SHEET.CL).filter(function (c) { return c['Task ID'] === 'NC1'; })[0].Name"), 'Abdul');   // checklist name not changed
+  const emps = [{ EmpID: 'ID-4', Name: 'Abdul Rehman', Location: 'Office' }, { EmpID: 'ID-5', Name: 'Mangesh M', Location: 'Office' }];
+  const r = run('last', { emps });
+  assert.deepStrictEqual([r.row('ID-4').name, r.row('ID-5').name], ['Abdul Rehman', 'Mangesh Margaj']);   // only a corrected name replaces the Master doer name
+});
+
+t('commitments: next week by default, −100 … 0, one per person and week, removable', () => {
+  const W = plain(C.emCommitWeeks_('2026-12-03'));
+  assert.deepStrictEqual(W, { last: '2026-11-23', week: '2026-11-30', next: '2026-12-07' });
+  const r1 = plain(rt.call('api_emCommit', ['', { empId: 'ID-4', target: -12.345, note: 'checklist by 6 pm' }]));
+  assert.deepStrictEqual([r1.week, r1.target, r1.name], ['2026-12-07', -12.35, 'Abdul Rehman']);
+  rt.call('api_emCommit', ['', { empId: 'ID-4', week: '2026-12-07', target: -5 }]);
+  const list = () => plain(rt.call('api_emCommits', [''])).list.filter(c => c.empId === 'ID-4');
+  assert.deepStrictEqual(list().map(c => [c.week, c.target]), [['2026-12-07', -5]]);
+  assert.throws(() => rt.call('api_emCommit', ['', { empId: 'ID-4', target: 5 }]), /between −100 and 0/);
+  assert.throws(() => rt.call('api_emCommit', ['', { empId: 'ID-4', week: '2026-12-08', target: -5 }]), /Monday/);
+  assert.throws(() => rt.call('api_emCommit', ['', { empId: 'ID-4', week: '2026-11-23', target: -5 }]), /this week or a later/);
+  assert.throws(() => rt.call('api_emCommit', ['', { empId: 'ID-404', target: -5 }]), /not found/);
+  rt.call('api_emCommit', ['', { empId: 'ID-4', week: '2026-12-07', target: '' }]);
+  assert.deepStrictEqual(list(), []);
+});
+
+t('Rejection FMS: Sales + Purchase Rejection steps count in the FMS part, like D2C / Hiring / Firing', () => {
+  // Avishkar (ID-20, Office): checklist 1 on time (0) · Sales Rejection 1 step done on time (0) · Purchase Rejection 2 steps, 1 pending (WC −50, WOT 0 → −25)
+  // FMS = average(0, −25) = −12.5 · Checklist + FMS = (0 − 12.5) / 2 = −6.25 · no delegation → Final −6.25
+  const r = run('last', { cl: [cl('ID-20', '2026-11-24', '2026-11-24 10:00')], fms: [fms('srej', 'ID-20', '2026-11-24 19:00', '2026-11-24 12:00'),
+    fms('prej', 'ID-20', '2026-11-25 19:00', '2026-11-25 11:00'), fms('prej', 'ID-20', '2026-11-26 19:00', '')], emps: [{ EmpID: 'ID-20', Name: 'Avishkar Saigaonkar', Location: 'Office' }] });
+  const x = r.row('ID-20');
+  assert.deepStrictEqual([x.sys.srej.score, x.sys.prej.score, x.fmsScore, x.final], [0, -25, -12.5, -6.25]);
+  assert.ok(x.systems.includes('srej') && x.systems.includes('prej'));
+  assert.deepStrictEqual([x.assigned, x.completed, x.pending], [4, 3, 1]);
 });
 
 store.close();

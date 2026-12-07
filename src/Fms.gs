@@ -49,9 +49,28 @@ const FMS_SOURCES = [
   { sys: 'firing', name: 'Firing FMS', empId: 'ID-9', doer: 'Tasneem', id: '1BsJj36WYkbAahZFjGFtQBwE9E-R8vFkqWu8JtD2X99c', tab: 'FMS', firstRow: 10, createdCol: 'B',
     steps: fmsEvery_('M', 4, ['Resignation & Acknowledgement', 'Exit Interview', 'Clearance & Handover', 'Final Settlement', 'Documentation & Records Update',
       'Exit Formalities Completion', 'Feedback to directors', 'Send Email to customers', 'Whatsapp']) },   // last = "Submit Resignation letter to MD", called Whatsapp in the scoring sheet
+  // Rejection FMS (connected 7 Dec 2026). Columns = each sheet's own "Steps Directory". Row 8 is the sheet's sample row (AE-1000), data from row 10.
+  // Sales Rejection: only the steps whose doer is Avishkar are scored. The salesperson steps (visit customer, lift back, material used) and
+  // "Check documents and issue DN/CN" (doer written as Sonali Salunke and as Sachin) wait until HR confirms whose they are.
+  { sys: 'srej', name: 'Sales Rejection FMS', empId: 'ID-20', doer: 'Avishkar', id: '1afs7-lvcl_0JU0JLUJXTGp-7L1E9YhyAmp5OaOiG7bg', tab: 'FMS', firstRow: 10, createdCol: 'B',
+    steps: [
+      ['QC person responds via email', 'Y', 'Z'],
+      ['If unresolved QC visits and resolves the issue (TAT 3 days)', 'AI', 'AJ'],
+      ['QC to be done at the warehouse', 'BC', 'BD'],
+    ] },
+  { sys: 'prej', name: 'Purchase Rejection FMS', empId: 'ID-20', doer: 'Avishkar', id: '1docD2mY_3PVB3CkuAJ6fB51tkpb9uJW_1ddlyj48Sc8', tab: 'FMS', firstRow: 10, createdCol: 'B',
+    steps: [
+      ['Inspection Details', 'L', 'M'],
+      ['Supplier Intimation', 'V', 'W'],
+      ['Supplier Response', 'AE', 'AF'],
+      ['Internal Review', 'AN', 'AO'],
+      ['Material Decision', 'AV', 'AW'],
+      ['Commercial Action', 'BD', 'BE'],
+      ['Closure', 'BL', 'BM'],
+    ] },
 ];
 
-const FMS_SYS_NAME = { d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS' };
+const FMS_SYS_NAME = { d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS' };
 
 /** Steps laid out every `gap` columns: planned in the first column, actual in the next. */
 function fmsEvery_(firstCol, gap, names) {

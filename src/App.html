@@ -223,7 +223,7 @@ const sentAtOf = (...entries) => { const e = latestMail(...entries.filter(x => x
 
 /* ---------------- data ---------------- */
 async function load() { S.data = await api('api_bootstrap'); }
-async function refresh(msg) { S.em = {}; S.emCmp = null; await load(); render(); if (msg) toast(msg); }
+async function refresh(msg) { S.em = {}; S.emCmp = null; S.emCommits = null; await load(); render(); if (msg) toast(msg); }
 async function boot() {
   document.body.dataset.mod = 'del';
   $('#app').innerHTML = '<div class="boot"><div class="spinner"></div><div>Loading…</div></div>';
@@ -327,6 +327,8 @@ const ACTIONS = {
   autoMail: (id, btn) => toggleAutoMail(btn),
   emRow: id => openEmDetail(id),
   emCmpRow: id => openEmCompare(id),
+  emPerson: id => openEmployeeModal(id, true),
+  emCommit: id => openEmCommit(id),
   emCmpRead: (id, btn) => quiet(busy(btn, async () => { const r = await api('api_emCompare', true); S.emCmp = r; VIEWS[S.route]($('#view')); toast(r.error ? 'Could not read the old dashboard: ' + r.error : 'Old dashboard read — ' + (r.summary ? r.summary.unexplained + ' unexplained difference(s)' : '')); })),
   fmsRead: (id, btn) => quiet(busy(btn, async () => { const st = await emFmsLoad(true); const bad = Object.values(st.sources || {}).filter(s => !s.ok); S.em = {}; VIEWS[S.route]($('#view')); toast(bad.length ? 'Not read: ' + bad.map(s => s.name + ' (' + s.doer + ')').join(', ') + ' — ' + bad[0].error : 'FMS sheets read — EM Score re-calculated'); })),
   emDownload: (id, btn) => emDownload(id, btn),
@@ -1101,12 +1103,13 @@ const scCls = v => v === 'N/A' || v === '' || v == null ? 'n' : v >= -10 ? 'g' :
 const scFmt = v => v === 'N/A' || v === '' || v == null ? 'N/A' : (Math.round(v * 100) / 100).toFixed(2);   // scores are -100 to 0, shown without a % sign
 const scChip = (v, big) => v === '' || v == null ? '<span class="muted">—</span>' : `<span class="sc ${scCls(v)} ${big ? 'big' : ''}">${scFmt(v)}</span>`;
 const emIconHtml = i => !i ? '' : i === 'No Tasks' ? '<span class="emi n">No Tasks</span>' : `<span class="emi ${i === '✓' ? 'g' : i === '✗' ? 'r' : 'b'}" title="${i === '✓' ? 'all on time' : i === '✗' ? 'nothing on time' : 'some late / not done'}">${i}</span>`;
-const EM_SYS_LABEL = { cl: 'Checklists', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', del: 'Delegation' };
+const EM_SYS_LABEL = { cl: 'Checklists', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', del: 'Delegation' };
+const EM_FMS_KEYS = ['d2c', 'hiring', 'firing', 'srej', 'prej'];
 function emSourceNote(r) {
   const f = r.fms || { failed: [], flagged: 0 };
   const flag = f.flagged ? ` · <b>${f.flagged}</b> FMS step${f.flagged > 1 ? 's have dates' : ' has a date'} to check` : '';
   if (f.failed.length) return `<div class="note warn" style="margin:0 16px 10px">${ic('alert', 'sm')}<span><b>FMS sheet not read:</b> ${esc(f.failed.join(' · '))}${flag}</span></div>`;
-  return `<div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span>Checklists (Office, Factory, ALCO) + Delegation from this app · <b>D2C / Hiring / Firing</b> from their FMS sheets${f.at ? ' (read ' + esc(f.at) + ')' : ''} · Monday–Saturday${flag}</span></div>`;
+  return `<div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span>Checklists (Office, Factory, ALCO) + Delegation from this app · <b>D2C / Hiring / Firing / Sales &amp; Purchase Rejection</b> from their FMS sheets${f.at ? ' (read ' + esc(f.at) + ')' : ''} · Monday–Saturday${flag}</span></div>`;
 }
 /* FMS sheets box: last read of every FMS sheet + the steps whose dates need a look (loaded when opened) */
 function emFmsBox(r) {
@@ -1126,8 +1129,10 @@ async function emFmsLoad(refresh) {
   return st;
 }
 /* columns = the EM sheet's (EM_HEAD): scores, tasks, status, then WC / WOT of every system */
-const EM_SYSK = ['cl', 'd2c', 'hiring', 'firing', 'del'];
-const EM_SYS_SHORT = { cl: 'Checklist', d2c: 'D2C', hiring: 'Hiring', firing: 'Firing', del: 'Delegation' };
+const EM_SYSK = ['cl', 'd2c', 'hiring', 'firing', 'srej', 'prej', 'del'];
+const EM_LOC_LABEL = { Office: 'ZV Office', Factory: 'ZV Factory', 'Alco - Office': 'Alco Office', 'Alco - Factory': 'Alco Factory' };
+const emGroup = x => EM_LOC_LABEL[x.location] || x.location || 'Other';
+const EM_SYS_SHORT = { cl: 'Checklist', d2c: 'D2C', hiring: 'Hiring', firing: 'Firing', srej: 'Sales Rej.', prej: 'Purch. Rej.', del: 'Delegation' };
 const emOn = (x, k) => (x.systems || []).includes(k);
 /** [WC, WOT] of one system: '' = does not apply to this person, N/A = no task in the period */
 const emSysPair = (x, k) => !emOn(x, k) ? ['', ''] : [x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot];
@@ -1153,8 +1158,7 @@ function emView(key) {
         .filter(([company]) => !S.f.emCompany || company === S.f.emCompany).flatMap(([,members]) => Object.values(members))));
       rows = rows.filter(inCompany);
       if (S.f.emOnly !== 'all') rows = rows.filter(x => Number(x.assigned) > 0);
-      const locationLabels = {Office:'ZV Office', Factory:'ZV Factory', 'Alco - Office':'Alco Office', 'Alco - Factory':'Alco Factory'};
-      const group = x => locationLabels[x.location] || x.location || 'Other';
+      const group = emGroup;
       if (S.f.emDept) rows = rows.filter(x => department(x) === S.f.emDept);
       const scored = r.rows.filter(x => typeof x.final === 'number');
       const avg = scored.length ? scored.reduce((s, x) => s + x.final, 0) / scored.length : 'N/A';
@@ -1166,7 +1170,7 @@ function emView(key) {
         groups.get(label).push(x);
       });
       if (S.f.emCompany !== 'ZV' && !groups.has('Alco Factory')) groups.set('Alco Factory', []);
-      const heading = label => `<tr class="loc"><td colspan="23">${esc(label)}</td></tr>`;
+      const heading = label => `<tr class="loc"><td colspan="${13 + EM_SYSK.length * 2}">${esc(label)}</td></tr>`;
       el.innerHTML = `
       <div class="card score-board" data-reference="${!!r.reference}">
         <div class="score-heading"><div><h2>${esc(P.title)} <span>EM Score</span></h2><small>${dmy(P.from)} – ${dmy(P.to)}</small></div>
@@ -1177,7 +1181,7 @@ function emView(key) {
         <div class="em-formula">
           <div><b>Work Completion</b> = done ÷ assigned × 100 − 100</div>
           <div><b>Work Done On Time</b> = done by the planned date &amp; time ÷ done × 100 − 100 (delayed work is <b>not</b> on time) · tasks = Checklist + Delegation + FMS, each <b>on time</b>, <b>delayed</b> or <b>pending</b></div>
-          <div><b>Final Score</b> = Checklist 40% + FMS (D2C / Hiring / Firing) 40% + Delegation 20% · no FMS → Checklist 80% + Delegation 20% · no Checklist → FMS 80% + Delegation 20% · Monday–Saturday · <b>0</b> = best, <b>−100</b> = worst</div>
+          <div><b>Final Score</b> = Checklist 40% + FMS (D2C / Hiring / Firing / Sales &amp; Purchase Rejection) 40% + Delegation 20% · no FMS → Checklist 80% + Delegation 20% · no Checklist → FMS 80% + Delegation 20% · Monday–Saturday · <b>0</b> = best, <b>−100</b> = worst</div>
         </div>
         ${emSourceNote(r)}
         ${emFmsBox(r)}
@@ -1187,9 +1191,9 @@ function emView(key) {
           <tr><th rowspan="2">EmpID</th><th rowspan="2">Name</th><th rowspan="2">Location</th><th rowspan="2">Final Score</th><th rowspan="2">Checklist</th><th rowspan="2">FMS</th><th rowspan="2">Delegation<div class="sub">20%</div></th><th rowspan="2">Tasks<br>Assigned</th><th rowspan="2">On<br>Time</th><th rowspan="2">Delayed</th><th rowspan="2">Pending</th><th rowspan="2">Status</th>${EM_SYSK.map(k => `<th colspan="2" class="sysh">${EM_SYS_SHORT[k]}</th>`).join('')}<th rowspan="2"></th></tr>
           <tr>${EM_SYSK.map(() => '<th class="sysh2" title="Work Completion">WC</th><th class="sysh2" title="Work Done On Time">WOT</th>').join('')}</tr></thead><tbody>${Array.from(groups, ([label, members]) => heading(label) + (members.length ? members.map(x => {
           const cell = (v, l) => v === '' ? '<td class="s e"></td>' : `<td class="s" data-l="${l}">${scChip(v)}</td>`;
-          return `<tr data-act="emRow" data-id="${esc(key + '|' + x.empId)}"><td data-l="EmpID" class="num">${esc(x.empId)}</td><td data-l="Name"><b style="font-weight:500">${esc(x.name)}</b>${x.inMaster ? '' : '<div class="sub">not in Master doer</div>'}${x.adj && x.adj.length ? `<div class="sub"><span class="tag violet" title="Manually corrected">corrected ×${x.adj.length}</span></div>` : ''}</td><td data-l="Location">${esc(group(x))}</td>
+          return `<tr data-act="emRow" data-id="${esc(key + '|' + x.empId)}"><td data-l="EmpID" class="num">${esc(x.empId)}</td><td data-l="Name"><span class="em-nm"><b style="font-weight:500">${esc(x.name)}</b>${empById(x.empId) ? `<button class="icon-btn em-nm-edit" data-act="emPerson" data-id="${esc(x.empId)}" title="Edit name &amp; details (changes it everywhere)">${ic('edit', 'sm')}</button>` : ''}</span>${x.inMaster ? '' : '<div class="sub">not in Master doer</div>'}${x.adj && x.adj.length ? `<div class="sub"><span class="tag violet" title="Manually corrected">corrected ×${x.adj.length}</span></div>` : ''}</td><td data-l="Location">${esc(group(x))}</td>
             <td data-l="Final Score">${scChip(x.final, true)}</td><td data-l="Checklist">${scChip(x.clScore)}</td><td data-l="FMS">${scChip(x.fmsScore)}</td><td data-l="Delegation 20%">${scChip(x.delAvg)}</td><td data-l="Assigned" class="num">${x.assigned || '—'}</td><td data-l="On time" class="num">${x.assigned ? x.onTime : '—'}</td><td data-l="Delayed" class="num">${x.assigned ? x.delayed : '—'}</td><td data-l="Pending" class="num">${x.assigned ? x.pending : '—'}</td><td data-l="Status">${emIconHtml(x.icon)}</td>
-            ${EM_SYSK.map(k => emSysPair(x, k).map((v, i) => cell(v, EM_SYS_SHORT[k] + (i ? ' WOT' : ' WC'))).join('')).join('')}<td><button class="icon-btn" data-act="emEdit" data-id="${esc(key + '|' + x.empId)}" title="Edit counts (with reason)">${ic('edit', 'sm')}</button></td></tr>`; }).join('') : '<tr><td colspan="23">No employees match this view.</td></tr>')).join('')}</tbody></table></div>`
+            ${EM_SYSK.map(k => emSysPair(x, k).map((v, i) => cell(v, EM_SYS_SHORT[k] + (i ? ' WOT' : ' WC'))).join('')).join('')}<td><button class="icon-btn" data-act="emEdit" data-id="${esc(key + '|' + x.empId)}" title="Edit counts (with reason)">${ic('edit', 'sm')}</button></td></tr>`; }).join('') : `<tr><td colspan="${13 + EM_SYSK.length * 2}">No employees match this view.</td></tr>`)).join('')}</tbody></table></div>`
           : emptyState('chart', 'Nobody to show', S.f.emOnly !== 'all' ? 'No one had a task due in this period yet. Choose "All employees" to see everyone.' : 'Try another search.')}
         <div class="foot em-legend"><span class="sc g">0 to −10</span><span class="sc y">to −25</span><span class="sc o">to −50</span><span class="sc r">below −50</span><span class="sc n">N/A</span> · WC = Work Completion · WOT = Work Done On Time · N/A = no task due in this period · blank = the system does not apply · tasks due today count only once they are done</div>
       </div>`;
@@ -1312,7 +1316,11 @@ VIEWS['em/lastMonth'] = emView('lastMonth');
 /* ---------- Old vs New: Last Week of the app vs the original EM Scoring Dashboard (2-week side-by-side) ---------- */
 const EMC_ST = { same: ['green', 'Same'], explained: ['acc', 'Explained'], unexplained: ['red', 'Unexplained'] };
 VIEWS['em/compare'] = el => {
-  const draw = () => {
+  if (!S.f.cmpMode) S.f.cmpMode = 'commit';
+  const modeBar = `<div class="toolbar" style="grid-template-columns:auto 1fr;margin-bottom:12px">${segHtml('cmpMode', S.f.cmpMode, [['commit', 'Scores & commitments'], ['old', 'Old dashboard vs app']])}<div></div></div>`;
+  const bindMode = () => bindSeg('cmpMode', 'cmpMode', () => VIEWS['em/compare'](el));
+  if (S.f.cmpMode === 'commit') return emCommitView(el, modeBar, bindMode);
+  let draw = () => {
     const r = S.emCmp;
     if (!r) { el.innerHTML = '<div class="card"><div class="boot" style="min-height:240px"><div class="spinner"></div><div>Reading the old EM Scoring Dashboard…</div></div></div>'; return; }
     const head = `<div class="card-h em-top"><div><h2>Old vs New — Last Week</h2><div class="sub">The app's EM Score next to the original EM Scoring Dashboard, person by person · every difference has a reason, or is <b>unexplained</b> (fix or explain it before the old dashboard is retired)</div></div>
@@ -1335,7 +1343,7 @@ VIEWS['em/compare'] = el => {
         ${r.stale.length ? `<div class="note warn" style="margin:0 16px 10px">${ic('alert', 'sm')}<span><b>Not updated for this week in the old dashboard:</b> ${esc(r.stale.map(s => s.name + (s.week ? ' (shows ' + dmy(s.week) + ')' : '')).join(' · '))} — read again once it has recalculated.</span></div>` : ''}
         <div class="toolbar" style="grid-template-columns:1fr auto">${searchBox('cmpQ', 'Search name, ID or location', S.f.cmpQ, 'user')}${segHtml('cmpOnly', S.f.cmpOnly, [['diff', 'Differences'], ['all', 'Everyone']])}</div>
         ${rows.length ? `<div class="tbl-wrap"><table class="tbl em"><thead><tr><th>EmpID</th><th>Name</th><th>Location</th><th>Old final</th><th>New final</th><th>Result</th><th>Why</th></tr></thead><tbody>${rows.map(x => `
-          <tr data-act="emCmpRow" data-id="${esc(x.empId)}"><td data-l="EmpID" class="num">${esc(x.empId)}</td><td data-l="Name"><b style="font-weight:500">${esc(x.name)}</b></td><td data-l="Location">${esc(group(x))}</td>
+          <tr data-act="emCmpRow" data-id="${esc(x.empId)}"><td data-l="EmpID" class="num">${esc(x.empId)}</td><td data-l="Name"><b style="font-weight:500">${esc(x.name)}</b></td><td data-l="Location">${esc(emGroup(x))}</td>
             <td data-l="Old final">${scChip(x.oldFinal)}</td><td data-l="New final">${scChip(x.newFinal)}</td><td data-l="Result"><span class="st ${EMC_ST[x.status][0]}">${EMC_ST[x.status][1]}</span></td>
             <td data-l="Why" style="white-space:normal;min-width:260px">${x.reasons.map(c => `<div>${esc(r.reasonLabels[c] || c)}</div>`).join('')}${x.unexplained.length ? `<div style="color:var(--red)"><b>Unexplained:</b> ${esc(x.unexplained.join(', '))}</div>` : ''}${x.status === 'same' ? '<span class="muted">—</span>' : ''}</td></tr>`).join('')}</tbody></table></div>`
           : emptyState('check', S.f.cmpOnly !== 'all' ? 'No differences' : 'Nobody to show', S.f.cmpOnly !== 'all' ? 'Every person has the same numbers in the old dashboard and the app. Choose "Everyone" to see them all.' : 'Try another search.')}
@@ -1344,12 +1352,94 @@ VIEWS['em/compare'] = el => {
     bindInput('cmpQ', 'cmpQ', draw); bindSeg('cmpOnly', 'cmpOnly', draw);
     const q = $('#cmpQ'); if (q && S.f.cmpQ) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   };
+  const draw0 = draw;
+  draw = () => { draw0(); el.insertAdjacentHTML('afterbegin', modeBar); bindMode(); };
   if (!S.f.cmpOnly) S.f.cmpOnly = 'diff';
   const mon = addD(TODAY(), 1 - (new Date(TODAY() + 'T12:00:00Z').getUTCDay() || 7) - 7);   // Monday of Last Week
   if (S.emCmp && S.emCmp.period && S.emCmp.period.from !== mon) S.emCmp = null;   // page left open into a new week
   draw();
   if (!S.emCmp) api('api_emCompare', false).then(r => { S.emCmp = r; if (S.route === 'em/compare') draw(); }).catch(e => { el.innerHTML = `<div class="card"><div class="boot" style="min-height:200px"><div>${esc(e.message)}</div></div></div>`; });
 };
+/* ---------- Old vs New → Scores & commitments: last week, this week (so far) and the score each person commits to next week ---------- */
+const emNum = v => typeof v === 'number' && isFinite(v);
+const emWeekLabel = mon => dmy(mon) + ' – ' + dmy(addD(mon, 5));
+function emCommitOf(empId, week) { return ((S.emCommits && S.emCommits.list) || []).find(c => c.empId === empId && c.week === week); }
+function emCommitView(el, modeBar, bindMode) {
+  const ready = () => S.em.last && S.em.week && S.emCommits;
+  const draw = () => {
+    if (!ready()) { el.innerHTML = modeBar + '<div class="card"><div class="boot" style="min-height:240px"><div class="spinner"></div><div>Loading last week, this week and the commitments…</div></div></div>'; bindMode(); return; }
+    const W = S.emCommits.weeks, wk = new Map(S.em.week.rows.map(x => [x.empId, x]));
+    let rows = S.em.last.rows.map(x => {
+      const t = wk.get(x.empId) || {}, next = emCommitOf(x.empId, W.next), now = emCommitOf(x.empId, W.week);
+      return { empId: x.empId, name: x.name, location: x.location, last: x.final, week: t.final, next, now, tasks: Number(x.assigned) > 0 || Number(t.assigned) > 0 };
+    });
+    const all = rows;
+    rows = rows.filter(x => has(x.empId + ' ' + x.name + ' ' + x.location, S.f.ctQ));
+    if (S.f.ctOnly !== 'all') rows = rows.filter(x => x.tasks || x.next);
+    const committed = all.filter(x => x.next).length, scoredAll = all.filter(x => x.tasks).length;
+    const groups = new Map();
+    rows.forEach(x => { const g = emGroup(x); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(x); });
+    const diff = x => {
+      if (!emNum(x.last) || !emNum(x.week)) return '<span class="muted">—</span>';
+      const d = Math.round((x.week - x.last) * 100) / 100;
+      return d === 0 ? '<span class="muted">same</span>' : `<b style="color:var(--${d > 0 ? 'green' : 'red'})">${d > 0 ? '▲ +' : '▼ '}${d.toFixed(2)}</b>`;
+    };
+    const target = x => !x.now ? '<span class="muted">—</span>' : `${scChip(x.now.target)} ${emNum(x.week) ? (x.week >= x.now.target ? '<span class="st green">on track</span>' : '<span class="st amber">below</span>') : ''}`;
+    const nextCell = x => x.next
+      ? `<button class="btn ghost sm em-cm" data-act="emCommit" data-id="${esc(x.empId)}" title="${esc(x.next.note || 'Change the commitment')}">${scChip(x.next.target)} ${ic('edit', 'sm')}</button>${x.next.note ? `<div class="sub" style="white-space:normal;max-width:220px">${esc(x.next.note)}</div>` : ''}`
+      : `<button class="btn o sm" data-act="emCommit" data-id="${esc(x.empId)}">Commit</button>`;
+    el.innerHTML = modeBar + `
+      <div class="card score-board">
+        <div class="score-heading"><div><h2>Scores &amp; commitments <span>EM Score</span></h2><small>Last week ${emWeekLabel(W.last)} · This week ${emWeekLabel(W.week)} (so far) · Commitment for next week ${emWeekLabel(W.next)}</small></div>
+        <div class="score-metrics"><span>Committed for next week <b>${committed}</b> of ${scoredAll}</span></div></div>
+        <div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span>Every person sees how they did <b>last week</b> and how <b>this week</b> is going, then commits to the score they will reach <b>next week</b> (−100 to 0, 0 = best). This week's target = what was committed last week. HR / Director set it now; each employee will set their own once employee logins are open.</span></div>
+        <div class="toolbar em-filters" style="grid-template-columns:1fr auto">${searchBox('ctQ', 'Search name, ID or location', S.f.ctQ, 'user')}${segHtml('ctOnly', S.f.ctOnly, [['scored', 'With tasks'], ['all', 'All employees']])}</div>
+        ${groups.size ? `<div class="tbl-wrap"><table class="tbl em"><thead><tr><th>EmpID</th><th>Name</th><th>Location</th><th>Last week</th><th>This week<div class="sub">so far</div></th><th>Change</th><th>This week's target</th><th>Next week commitment</th></tr></thead><tbody>${Array.from(groups, ([g, list]) => `<tr class="loc"><td colspan="8">${esc(g)}</td></tr>` + list.map(x => `
+          <tr><td data-l="EmpID" class="num">${esc(x.empId)}</td><td data-l="Name"><b style="font-weight:500">${esc(x.name)}</b></td><td data-l="Location">${esc(emGroup(x))}</td>
+            <td data-l="Last week">${scChip(x.last, true)}</td><td data-l="This week">${scChip(x.week, true)}</td><td data-l="Change" class="num">${diff(x)}</td><td data-l="This week's target">${target(x)}</td><td data-l="Next week">${nextCell(x)}</td></tr>`).join('')).join('')}</tbody></table></div>`
+          : emptyState('chart', 'Nobody to show', 'Try another search, or choose "All employees".')}
+        <div class="foot em-legend">Change = this week so far − last week (▲ better) · on track = this week's score so far is at or above the target · this week is live: tasks due today count once they are done</div>
+      </div>`;
+    bindMode();
+    bindInput('ctQ', 'ctQ', draw); bindSeg('ctOnly', 'ctOnly', draw);
+    const q = $('#ctQ'); if (q && S.f.ctQ) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+  };
+  if (!S.f.ctOnly) S.f.ctOnly = 'scored';
+  S.emCommitDraw = () => { if (S.route === 'em/compare' && S.f.cmpMode === 'commit') draw(); };
+  draw();
+  const fail = e => { el.innerHTML = modeBar + `<div class="card"><div class="boot" style="min-height:200px"><div>${esc(e.message)}</div></div></div>`; bindMode(); };
+  if (S.emCommits && S.emCommits.weeks.week !== addD(TODAY(), 1 - (new Date(TODAY() + 'T12:00:00Z').getUTCDay() || 7))) S.emCommits = null;   // page left open into a new week
+  Promise.all([
+    S.em.last ? null : api('api_emScore', 'last').then(r => { S.em.last = r; }),
+    S.em.week ? null : api('api_emScore', 'week').then(r => { S.em.week = r; }),
+    S.emCommits ? null : api('api_emCommits').then(r => { S.emCommits = r; }),
+  ]).then(() => S.emCommitDraw()).catch(fail);
+}
+function openEmCommit(empId) {
+  const W = S.emCommits && S.emCommits.weeks, x = S.em.last && S.em.last.rows.find(y => y.empId === empId);
+  if (!W || !x) return;
+  const t = S.em.week && S.em.week.rows.find(y => y.empId === empId), cur = emCommitOf(empId, W.next), now = emCommitOf(empId, W.week);
+  const ov = modal(mHead(esc(x.name) + ' — next week commitment', `${esc(x.empId)} · ${esc(emGroup(x))} · week of ${emWeekLabel(W.next)}`) + `
+    <div class="mdl-b form">
+      <div class="em-kv"><div><div class="l">Last week</div>${scChip(x.final, true)}</div><div><div class="l">This week so far</div>${scChip(t ? t.final : '', true)}</div><div><div class="l">This week's target</div>${now ? scChip(now.target, true) : '<span class="muted">none</span>'}</div></div>
+      <div class="row2"><div class="field"><label>Committed EM Score for next week *</label><input class="inp" id="ctTarget" type="number" min="-100" max="0" step="0.01" value="${cur ? cur.target : ''}" placeholder="e.g. -15" autofocus><div class="help">−100 to 0 · 0 = best${emNum(x.final) ? ' · last week was ' + scFmt(x.final) : ''}</div></div>
+        <div class="field"><label>How (optional)</label><input class="inp" id="ctNote" maxlength="300" value="${esc(cur ? cur.note : '')}" placeholder="e.g. finish checklist by 6 pm daily"></div></div>
+      ${cur ? `<div class="muted" style="font-size:12.5px">Committed ${esc(cur.at)}</div>` : ''}
+    </div>
+    <div class="mdl-f">${cur ? '<button class="btn ghost" id="ctDel" style="margin-right:auto">Remove</button>' : ''}<button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="ctSave">Save commitment</button></div>`);
+  const save = target => async () => {
+    const r = await api('api_emCommit', { empId, week: W.next, target, note: $('#ctNote').value });
+    S.emCommits.list = S.emCommits.list.filter(c => !(c.empId === empId && c.week === W.next)).concat(r.removed ? [] : [r]);
+    closeModal(); S.emCommitDraw && S.emCommitDraw();
+    toast(r.removed ? 'Commitment removed' : x.name + ' commits to ' + scFmt(r.target) + ' next week');
+  };
+  $('#ctSave', ov).addEventListener('click', ev => quiet(busy(ev.currentTarget, async () => {
+    const v = $('#ctTarget').value.trim();
+    if (v === '' || !isFinite(Number(v)) || Number(v) < -100 || Number(v) > 0) throw new Error('Enter a score between −100 and 0.');
+    await save(Number(v))();
+  })));
+  if (cur) $('#ctDel', ov).addEventListener('click', ev => quiet(busy(ev.currentTarget, save(''))));
+}
 function openEmCompare(empId) {
   const r = S.emCmp, x = r && r.rows && r.rows.find(y => y.empId === empId);
   if (!x) return;
@@ -1378,7 +1468,7 @@ function openEmDetail(id) {
     <div class="mdl-b">
       <div class="em-kv"><div><div class="l">Final score</div>${scChip(x.final, true)}</div><div><div class="l">Checklist · FMS · Delegation</div>${scChip(x.clScore)} ${scChip(x.fmsScore)} ${scChip(x.delAvg)}</div><div><div class="l">All tasks</div><b class="num">${x.assigned || 0}</b> assigned · <b class="num">${x.onTime || 0}</b> on time · <b class="num">${x.delayed || 0}</b> delayed · <b class="num">${x.pending || 0}</b> pending ${emIconHtml(x.icon)}</div></div>
       <div class="tbl-wrap" style="padding:0"><table class="tbl"><thead><tr><th>System</th><th>Assigned</th><th>Completed</th><th>On time</th><th>Work Completion</th><th>Done On Time</th></tr></thead><tbody>${(x.systems || []).map(k => k === 'cl' ? clRows() : sysRow(EM_SYS_LABEL[k], k === 'del' ? 'weight 20%' : 'FMS · from the FMS sheet' + (x.sys[k].assigned ? '' : ' · no step due'), x.sys[k], x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot)).join('')}</tbody></table></div>
-      <div class="muted" style="font-size:12.5px;margin:8px 0 14px">Each system = (Work Completion + On Time) ÷ 2 · Checklist = ${scFmt(x.clScore)} · FMS = average of D2C / Hiring / Firing = ${scFmt(x.fmsScore)} · Checklist and FMS averaged = ${scFmt(x.fms)} (40% + 40%, or 80% if only one) · Final = ${scFmt(x.fms)} × 80% + ${scFmt(x.delAvg)} × 20%${x.fms === 'N/A' || x.delAvg === 'N/A' ? ' (only one part has a score → that one is used)' : ''} = <b>${scFmt(x.final)}</b>. Delegation: a week-shifted task counts as not done in the week it was due; old-app tasks marked done count as done on time (the old app kept no completion day).</div>
+      <div class="muted" style="font-size:12.5px;margin:8px 0 14px">Each system = (Work Completion + On Time) ÷ 2 · Checklist = ${scFmt(x.clScore)} · FMS = average of the FMS systems (D2C / Hiring / Firing / Rejection) = ${scFmt(x.fmsScore)} · Checklist and FMS averaged = ${scFmt(x.fms)} (40% + 40%, or 80% if only one) · Final = ${scFmt(x.fms)} × 80% + ${scFmt(x.delAvg)} × 20%${x.fms === 'N/A' || x.delAvg === 'N/A' ? ' (only one part has a score → that one is used)' : ''} = <b>${scFmt(x.final)}</b>. Delegation: a week-shifted task counts as not done in the week it was due; old-app tasks marked done count as done on time (the old app kept no completion day).</div>
       ${bad.length ? `<div class="sec-t">Delayed or pending — ${bad.length}</div><div class="tbl-wrap" style="padding:0;max-height:300px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(bad)}</tbody></table></div>` : ((x.items || []).length ? '<div class="note info" style="margin:0">Everything done on time 🎉</div>' : '<div class="muted">No task was due in this period.</div>')}
       ${good.length ? `<details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Done on time — ${good.length}</summary><div class="tbl-wrap" style="padding:0;max-height:260px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(good)}</tbody></table></div></details>` : ''}
     </div>
@@ -1403,7 +1493,7 @@ const emFinalC = (x, ed) => {
   const d = one('del');
   if (x.location === 'Delegation') return isN(d) ? emR2(d) : 'N/A';
   const avg = a => { a = a.filter(isN); return a.length ? a.reduce((s, v) => s + v, 0) / a.length : 'N/A'; };
-  const parts = [one('cl'), avg(['d2c', 'hiring', 'firing'].map(one))].filter(isN);
+  const parts = [one('cl'), avg(EM_FMS_KEYS.map(one))].filter(isN);
   const fms = parts.length ? parts.reduce((s, v) => s + v, 0) / parts.length : 'N/A';
   return fms === 'N/A' ? (isN(d) ? emR2(d) : 'N/A') : !isN(d) ? emR2(fms) : emR2(fms * 0.8 + d * 0.2);
 };
@@ -1489,21 +1579,27 @@ VIEWS['set/employees'] = el => {
   };
   bindInput('empQ', 'empQ', draw); draw();
 };
-function openEmployeeModal(id) {
+const EMP_LOCATIONS = ['Office', 'Factory', 'Alco - Office', 'Alco - Factory'];
+function openEmployeeModal(id, fromEm) {
   const e = id ? empById(id) : { EmpID: '', Name: '', DelegationName: '', ChecklistName: '', Email: '', Phone: '', Department: '', Location: '', Active: true };
+  if (!e) return toast('This person is not in Employees — refresh the page.', 'err');
+  const locs = EMP_LOCATIONS.concat(e.Location && !EMP_LOCATIONS.includes(e.Location) ? [e.Location] : []);
   const ov = modal(mHead(id ? 'Edit Employee' : 'Add Employee', id ? esc(e.EmpID) : 'Used in both Delegation and Checklists') + `
     <div class="mdl-b form">
+      ${id ? '<div class="note info" style="margin:0 0 12px">' + ic('alert', 'sm') + '<span>A corrected name is changed <b>everywhere</b>: every Delegation task, recurring task and checklist item of this person (done and old ones too), the EM Score and its corrections. A new email or mobile number is used for pending tasks and future reminders.</span></div>' : ''}
       <div class="row2"><div class="field"><label>Full name *</label><input class="inp" id="eName" value="${esc(e.Name)}" autofocus></div>
         <div class="field"><label>Email *</label><input class="inp" id="eEmail" type="email" value="${esc(e.Email)}"></div></div>
       <div class="row2"><div class="field"><label>Mobile number</label><input class="inp" id="ePhone" value="${esc(e.Phone)}"></div>
         <div class="field"><label>Department</label><input class="inp" id="eDept" value="${esc(e.Department)}"></div></div>
-      <div class="row2"><div class="field"><label>Short name in Checklists</label><input class="inp" id="eCl" value="${esc(e.ChecklistName)}" placeholder="Same as full name"><div class="help">e.g. full name "Muffaddal Lakdawala", checklist name "Muffi"</div></div><div></div></div>
+      <div class="row2"><div class="field"><label>Short name in Checklists</label><input class="inp" id="eCl" value="${esc(e.ChecklistName)}" placeholder="Same as full name"><div class="help">e.g. full name "Muffaddal Lakdawala", checklist name "Muffi"</div></div>
+        <div class="field"><label>Location</label><select class="inp" id="eLoc">${id ? '' : '<option value="">—</option>'}${locs.map(l => `<option value="${esc(l)}" ${l === e.Location ? 'selected' : ''}>${esc(EM_LOC_LABEL[l] || l)}</option>`).join('')}</select><div class="help">Where the person is grouped in the EM Score</div></div></div>
       <label class="switch"><input type="checkbox" id="eActive" ${e.Active ? 'checked' : ''}><span class="t"></span> Active (inactive people get no new tasks or reminders)</label>
     </div>
     <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="eSave">Save</button></div>`, { wide: true });
   $('#eSave', ov).addEventListener('click', ev => quiet(busy(ev.currentTarget, async () => {
-    await api('api_saveEmployee', { _existing: !!id, EmpID: id || '', Name: $('#eName').value, Email: $('#eEmail').value, Phone: $('#ePhone').value, Department: $('#eDept').value, Location: e.Location, DelegationName: $('#eName').value, ChecklistName: $('#eCl').value, Active: $('#eActive').checked });
-    closeModal(); await refresh(id ? 'Saved' : 'Employee added');
+    const name = $('#eName').value.trim(), renamed = !!id && name !== e.Name;
+    await api('api_saveEmployee', { _existing: !!id, EmpID: id || '', Name: name, Email: $('#eEmail').value, Phone: $('#ePhone').value, Department: $('#eDept').value, Location: $('#eLoc').value, DelegationName: id && !renamed ? (e.DelegationName || name) : name, ChecklistName: $('#eCl').value, Active: $('#eActive').checked });
+    closeModal(); await refresh(!id ? 'Employee added' : renamed ? 'Saved — ' + name + ' is now used everywhere' : 'Saved');
   })));
 }
 
