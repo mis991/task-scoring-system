@@ -51,6 +51,7 @@ const FREQ = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', N: 'Mont
 const WD = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 const IC = {
+  print: '<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/>', plus: '<path d="M12 5v14M5 12h14"/>', check: '<path d="M20 6 9 17l-5-5"/>', clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   rev: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>', taskadd: '<path d="M21 12a9 9 0 1 1-6.2-8.6"/><path d="m8 11 3 3 9-9"/><path d="M18 15v6M15 18h6"/>',
   clip: '<rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1"/><circle cx="15.5" cy="16.5" r="3.5" fill="#fff"/><path d="M15.5 15v1.6l1 .8"/>',
@@ -316,6 +317,22 @@ const ACTIONS = {
   delRestore: (id, btn) => quiet(busy(btn, async () => { const r = await api('api_restoreDelegation', id); await refresh('Task restored as ' + r.status); })),
   clEdit: id => openClEditModal(id),
   clDelete: id => clDelete([id]),
+  prCl: () => { const l = S.clFiltered || [], st = { pending: 'Pending', done: 'Done', all: 'All' }[S.f.clStat] || '';
+    printDoc(company + ' Checklist', printHead(company + ' Checklist', [st, S.f.clName, S.f.clDept, S.f.clRange && S.f.clRange !== 'all' ? (/^\d{4}-/.test(S.f.clRange) ? dmy(S.f.clRange) : $('#clRange') && $('#clRange').selectedOptions[0] ? $('#clRange').selectedOptions[0].text : S.f.clRange) : 'All dates', S.f.clQ ? '“' + S.f.clQ + '”' : ''].filter(Boolean).join(' · ') + ' · ' + l.length + ' tasks') +
+      printTable([['#', 'n'], ['Name'], ['Department'], ['Freq'], ['Task', 'w'], ['Planned', 'n'], ['Status'], ['✓', 'c']], l.map((c, i) => [i + 1, rosterName(c.name) || clName(c.empId, c.name), c.dept || (empById(c.empId) || {}).Department || '', c.freq, c.task, dmy(c.due), prStatus(c), c.status === 'Pending' ? '☐' : ''])), { landscape: true }); },
+  prHist: () => { const l = S.hFiltered || [], lbl = { done: 'Done', on: 'On time', late: 'Late', proof: 'With proof', missed: 'Not done', deleted: 'Deleted' }[S.f.hRes];
+    printDoc(company + ' Checklist History', printHead(company + ' Checklist History', [lbl, S.f.hName, S.f.hDept, S.f.hQ ? '“' + S.f.hQ + '”' : ''].filter(Boolean).join(' · ') + ' · ' + l.length + ' items') +
+      printTable([['#', 'n'], ['Name'], ['Task', 'w'], ['Planned', 'n'], S.f.hRes === 'deleted' ? ['Deleted', 'n'] : ['Actual', 'n'], S.f.hRes === 'deleted' ? ['Reason'] : ['Result']], l.map((c, i) => [i + 1, rosterName(c.name) || clName(c.empId, c.name), c.task, dmy(c.due), S.f.hRes === 'deleted' ? fmtDT(c.deleted) : fmtDT(c.actual), S.f.hRes === 'deleted' ? c.deletedReason || '' : prStatus(c)])), { landscape: true }); },
+  prDel: () => { const l = S.delFiltered || [], t = S.route === 'del/follow' ? 'Delegation — Follow Up' : 'Delegation — All Pending Tasks';
+    printDoc(t, printHead(t, l.length + ' tasks') + printTable([['#', 'n'], ['Name'], ['Task', 'w'], ['Planned', 'n'], ['Status'], ['✓', 'c']], l.map((x, i) => [i + 1, x.name, x.task, dmy(x.planned), prStatus(x), '☐']))); },
+  prDone: () => { const l = S.delDoneFiltered || [], del = S.f.cOn === 'deleted', t = del ? 'Delegation — Deleted Tasks' : 'Delegation — Completed Tasks';
+    printDoc(t, printHead(t, l.length + ' tasks · last 120 days') + printTable(del ? [['#', 'n'], ['Name'], ['Task', 'w'], ['Planned', 'n'], ['Deleted', 'n'], ['Reason']] : [['#', 'n'], ['Name'], ['Task', 'w'], ['Planned', 'n'], ['Completed on', 'n'], ['Result']],
+      l.map((x, i) => del ? [i + 1, x.name, x.task, dmy(x.planned), fmtDT(x.deleted), x.deletedReason || ''] : [i + 1, x.name, x.task, dmy(x.planned), x.completed ? fmtDT(x.completed) : 'not recorded', prStatus(x)]))); },
+  prEm: () => { const t = $('.tbl.em'); if (!t) return toast('Nothing to print.', 'warn'); const k = t.cloneNode(true);
+    k.querySelectorAll('button,input,svg').forEach(x => x.remove()); k.querySelectorAll('tr').forEach(r => { const last = r.lastElementChild; if (last && !r.classList.contains('loc') && !last.textContent.trim() && r.parentElement.tagName === 'TBODY') last.remove(); });
+    const th = k.querySelector('thead tr'); if (th && !th.lastElementChild.textContent.trim()) th.lastElementChild.remove();
+    const h = $('.score-heading h2'), sm = $('.score-heading small'), title = h ? h.textContent.trim() : 'EM Score';
+    printDoc(title, printHead(title, [sm ? sm.textContent : '', S.f.emCompany, S.f.emDept, S.f.emQ ? '“' + S.f.emQ + '”' : ''].filter(Boolean).join(' · ')) + k.outerHTML + '<div class="foot">0 = best, −100 = worst · WC = Work Completion · WOT = Work Done On Time</div>', { landscape: true, small: true }); },
   clRestore: (id, btn) => quiet(busy(btn, async () => { const r = await api('api_restoreChecklistItem', id); await refresh('Restored as ' + r.status); })),
   clBulkDel: () => clDelete([...S.clSel]),
   clSelClear: () => { S.clSel.clear(); VIEWS[S.route]($('#view')); },
@@ -858,7 +875,7 @@ VIEWS['del/add'] = el => {
 
 function delListView(el, key, title, sub, base, withRem) {
   el.innerHTML = `<div class="card">
-    <div class="card-h"><div><h2>${title}</h2>${sub ? `<div class="sub">${sub}</div>` : ''}</div>${withRem ? `<button class="btn c" data-act="sendRem">${ic('send', 'sm')} Send Reminders</button>` : ''}</div>
+    <div class="card-h"><div><h2>${title}</h2>${sub ? `<div class="sub">${sub}</div>` : ''}</div><div class="acts">${prBtn('data-act="prDel"')}${withRem ? `<button class="btn c" data-act="sendRem">${ic('send', 'sm')} Send Reminders</button>` : ''}</div></div>
     <div class="toolbar">${searchBox(key + 'N', 'Search by name', S.f[key + 'Name'], 'user')}${searchBox(key + 'T', 'Search by task', S.f[key + 'Task'])}</div>
     <div id="dl"></div></div>`;
   const draw = () => {
@@ -873,13 +890,14 @@ VIEWS['del/pending'] = el => delListView(el, 'd', 'All Pending Tasks', '', () =>
 VIEWS['del/follow'] = el => delListView(el, 'f', 'Follow Up Tasks', 'Overdue and due in the next 2 days', () => D.pending().filter(t => dnum(t.planned) - dnum(TODAY()) <= 2), true);
 
 VIEWS['del/done'] = el => {
-  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>Completed Tasks</h2><div class="sub">Completion date, on-time result and proof (last 120 days)</div></div>${segHtml('cOn', S.f.cOn, [['all', 'All'], ['on', 'On time'], ['late', 'Late'], ['proof', 'With proof'], ['deleted', 'Deleted']])}</div>
+  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>Completed Tasks</h2><div class="sub">Completion date, on-time result and proof (last 120 days)</div></div><div class="acts">${segHtml('cOn', S.f.cOn, [['all', 'All'], ['on', 'On time'], ['late', 'Late'], ['proof', 'With proof'], ['deleted', 'Deleted']])}${prBtn('data-act="prDone"')}</div></div>
     <div class="toolbar"><div class="full">${searchBox('cQ', 'Search by name or task', S.f.cQ)}</div></div><div id="cl"></div></div>`;
   const draw = () => {
     const delMode = S.f.cOn === 'deleted';
     let list = (delMode ? S.data.delegation.filter(t => t.status === 'Cancelled') : D.completed()).filter(t => has(personHay(t.empId, t.name) + ' ' + t.task, S.f.cQ));
     if (S.f.cOn === 'on') list = list.filter(t => t.onTime === 'Yes'); if (S.f.cOn === 'late') list = list.filter(t => t.onTime === 'No'); if (S.f.cOn === 'proof') list = list.filter(t => t.proof);
     list.sort((a, b) => delMode ? (b.deleted || b.planned).localeCompare(a.deleted || a.planned) : (b.completed || b.planned).localeCompare(a.completed || a.planned));
+    S.delDoneFiltered = list;
     if (delMode) {
       $('#cl').innerHTML = list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Task</th><th>Planned Date</th><th>Deleted</th><th>Reason</th><th></th></tr></thead><tbody>${list.map(t => `
         <tr><td data-l="Name" class="nm"><b>${esc(t.name)}</b><div class="sub">was ${esc(t.prevStatus || 'Pending')}</div></td><td data-l="Task"><div class="task">${esc(t.task)}</div></td>
@@ -963,7 +981,7 @@ VIEWS['cl/list'] = el => {
   const F = lkFilters('cl');
   el.innerHTML = `<div class="card checklist-card">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><div class="lk-title">${company} Checklist</div>
-      <button class="btn c" data-act="clSendRem" title="ONE email per person with all their pending tasks in the current filter — tick who gets it">${ic('send', 'sm')} Send Reminders <span class="num" id="clRemN"></span></button></div>
+      <div class="acts">${prBtn('data-act="prCl"')}<button class="btn c" data-act="clSendRem" title="ONE email per person with all their pending tasks in the current filter — tick who gets it">${ic('send', 'sm')} Send Reminders <span class="num" id="clRemN"></span></button></div></div>
     ${F.html(true)}
     <div class="subbar checklist-tools">${segHtml('clStat', S.f.clStat, [['pending', 'Pending'], ['done', 'Done'], ['all', 'All']])}
       <div class="inp-ic" style="min-width:240px;flex:1;max-width:380px">${ic('search')}<input class="inp outl" id="clQ" placeholder="Search task" value="${esc(S.f.clQ)}"></div></div>
@@ -1020,7 +1038,7 @@ function scheduleForm(s) {
       <div class="field"><input class="inp" id="schDept" placeholder="Department" value="${esc(s.dept || (empById(s.empId) || {}).Department || '')}"></div></div>
     <div class="field"><textarea class="inp" id="schTask" style="min-height:90px" placeholder="Describe the task (e.g. Data entry of purchase bills in ERP)">${esc(s.task)}</textarea></div>
     <div class="field"><label>Frequency *</label>${segHtml('schFreq', s.freq, Object.entries(FREQ))}</div>
-    <div class="field" id="schWdBox"><label>On which day? *</label><div class="wd" id="schWd">${[1, 2, 3, 4, 5, 6, 7].map(d => `<button type="button" data-d="${d}" class="${(s.weekdays || []).includes(d) ? 'on' : ''}">${WD[d]}</button>`).join('')}</div><div class="help">Sunday / holiday dates move to the previous working day (e.g. Sunday → Saturday), same as the old system.</div></div>
+    <div class="field" id="schWdBox"><label>On which day? *</label><div class="wd" id="schWd">${[1, 2, 3, 4, 5, 6, 7].map(d => `<button type="button" data-d="${d}" class="${(s.weekdays || []).includes(d) ? 'on' : ''}">${WD[d]}</button>`).join('')}</div><div class="help">A weekly off or holiday moves to the previous working day, same as the old system — Office: Sunday → Saturday · Factory (off on Friday): Friday → Thursday.</div></div>
     <div class="field" id="schNthBox"><label>Which week of the month? *</label><select class="inp" id="schNth" style="max-width:260px">${[[1, '1st'], [2, '2nd'], [3, '3rd'], [4, '4th'], [5, 'Last']].map(([v, l]) => `<option value="${v}" ${+nth === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     <div class="field" id="schMdBox"><label>Day of month *</label><select class="inp" id="schMd" style="max-width:260px">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('')}<option value="L">Last day</option></select></div>
     <div class="row2"><div class="field"><label>Start date *</label><input type="date" class="inp" id="schStart" value="${esc(s.start || today)}"></div>
@@ -1097,6 +1115,92 @@ VIEWS['cl/schedules'] = el => {
   bindSelect('rtName', 'schName', draw); bindSelect('rtDept', 'schDept', draw); bindInput('rtQ', 'schQ', draw); bindSelect('schFreqF', 'schFreq', draw); bindSeg('schShow', 'schShow', draw); draw();
 };
 
+/* =====================================================================
+ * PRINT — a clean A4 page (no menus, no buttons) printed from a hidden frame.
+ *   printDoc(title, parts, opts)  parts = HTML from printHead / printTable, joined; opts.landscape
+ * ===================================================================== */
+const PRINT_CSS = `@page{size:A4;margin:12mm}*{box-sizing:border-box}body{font:12px/1.4 Arial,Helvetica,sans-serif;color:#111;margin:0}
+.ph{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;border-bottom:2px solid #111;padding-bottom:6px;margin-bottom:10px}
+.ph .co{font-size:11px;color:#555;text-transform:uppercase;letter-spacing:.06em}.ph h1{font-size:18px;margin:2px 0}.ph .sub{color:#444}.ph .when{font-size:10.5px;color:#555;white-space:nowrap;text-align:right}
+h2{font-size:13.5px;margin:14px 0 6px}table{width:100%;border-collapse:collapse;page-break-inside:auto}tr{page-break-inside:avoid}thead{display:table-header-group}
+th,td{border:1px solid #999;padding:4px 6px;text-align:left;vertical-align:top}th{background:#eee;font-weight:600;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+td.n,th.n{text-align:right;white-space:nowrap}td.c{text-align:center;width:44px}td.w{white-space:pre-line}.muted{color:#666}.empty{color:#666;font-style:italic;padding:6px 0}
+.pb{page-break-before:always}.foot{margin-top:6px;font-size:10.5px;color:#555}
+.sc{display:inline-block;padding:0 4px;border-radius:3px;-webkit-print-color-adjust:exact;print-color-adjust:exact}.sc.g{background:#d8f0dd}.sc.y{background:#fdf1c7}.sc.o{background:#fde0c2}.sc.r{background:#f8d0d0}
+tr.loc td{background:#f3f3f3;font-weight:600;-webkit-print-color-adjust:exact;print-color-adjust:exact}.sub{font-size:10.5px;color:#555}`;
+const ptxt = html => { const d = document.createElement('div'); d.innerHTML = String(html == null ? '' : html); return d.textContent.replace(/\s+/g, ' ').trim(); };
+function printHead(title, sub, pageBreak) {
+  const now = new Date();
+  return `<div class="ph${pageBreak ? ' pb' : ''}"><div><div class="co">ZV Steels · Task Hub</div><h1>${esc(title)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div><div class="when">Printed ${dmy(TODAY())} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}</div></div>`;
+}
+/** cols = [label, class?] · rows = arrays of plain text (escaped here) · opts.title (h2), opts.empty */
+function printTable(cols, rows, opts) {
+  opts = opts || {};
+  return (opts.title ? `<h2>${esc(opts.title)}</h2>` : '') + (rows.length
+    ? `<table><thead><tr>${cols.map(([l, c]) => `<th class="${c || ''}">${esc(l)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((v, i) => `<td class="${cols[i][1] || ''}">${esc(v == null ? '' : v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+    : `<div class="empty">${esc(opts.empty || 'Nothing to print.')}</div>`);
+}
+function printDoc(title, body, opts) {
+  const fr = document.createElement('iframe');
+  fr.setAttribute('aria-hidden', 'true');
+  fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  document.body.appendChild(fr);
+  const d = fr.contentWindow.document;
+  d.open();
+  d.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${PRINT_CSS}${opts && opts.landscape ? '@page{size:A4 landscape}' : ''}${opts && opts.small ? 'body{font-size:9px}th,td{padding:2px 3px}.ph h1{font-size:15px}' : ''}</style></head><body>${body}</body></html>`);
+  d.close();
+  S.lastPrint = { title, body };   // kept for checking
+  setTimeout(() => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { toast('Could not open printing: ' + e.message, 'err'); } setTimeout(() => fr.remove(), 60000); }, 250);
+}
+const prStatus = c => ptxt(statusOf(c));
+const prBtn = (attr, label) => `<button class="btn o" ${attr} title="Print">${ic('print', 'sm')} ${label || 'Print'}</button>`;
+
+/* checklist dates of one person, in print rows */
+const prDateRows = list => list.map((c, i) => [i + 1, dmy(c.due), c.task, c.freq, prStatus(c), c.status === 'Completed' ? fmtDT(c.actual) : '', c.status === 'Pending' ? '☐' : '']);
+const PR_DATE_COLS = [['#', 'n'], ['Due', 'n'], ['Task', 'w'], ['Freq'], ['Status'], ['Done on', 'n'], ['✓', 'c']];
+function prPersonTasks(empId) {
+  const today = TODAY();
+  const live = S.data.schedules.filter(s => s.company === company && s.empId === empId && !s.deleted && !s.ended).sort((a, b) => a.task.localeCompare(b.task));
+  const rows = checklistRows().filter(c => c.empId === empId);
+  return { live, rows, html: printTable([['#', 'n'], ['Task', 'w'], ['Repeats'], ['Next due', 'n'], ['Done so far', 'n']], live.map((s, i) => {
+    const mine = rows.filter(c => c.sch === s.id && c.status !== 'Cancelled' && (c.due < today || c.status === 'Completed'));
+    const done = mine.filter(c => c.status === 'Completed').length;
+    return [i + 1, s.task, s.desc.replace(/ · old dates kept till .*$/, '') + (s.end ? ' · until ' + dmy(s.end) : ''), s.active ? (s.next ? dmy(s.next) : '—') : 'Paused', mine.length ? done + ' / ' + mine.length : '—'];
+  }), { title: 'Recurring tasks (' + live.length + ')', empty: 'No recurring task.' }) };
+}
+/* By Employee → one person: recurring tasks + the dates shown on screen (current filter, every page) */
+function printPerson(empId, dateList, dateLabel) {
+  const e = empById(empId) || {}, pt = prPersonTasks(empId);
+  printDoc(clName(empId) + ' — ' + company + ' Checklist', printHead(clName(empId) + ' — ' + company + ' Checklist', [e.Department, empId, e.Location].filter(Boolean).join(' · ')) + pt.html +
+    printTable(PR_DATE_COLS, prDateRows(dateList), { title: 'Dates — ' + dateLabel + ' (' + dateList.length + ')', empty: 'No date in this filter.' }));
+}
+/* By Employee → everyone (as filtered): one page per person */
+function printPeopleDialog(people) {
+  if (!people.length) return toast('Nobody to print.', 'warn');
+  const ov = modal(mHead('Print checklist of ' + people.length + ' employee' + (people.length > 1 ? 's' : '')) + `<div class="mdl-b">
+    <div class="muted">One page per employee (${company} Checklist).</div>
+    <label style="display:flex;gap:8px;margin-top:12px;cursor:pointer"><input type="radio" name="prw" value="tasks" checked> Recurring tasks only</label>
+    <label style="display:flex;gap:8px;margin-top:8px;cursor:pointer"><input type="radio" name="prw" value="due"> Recurring tasks + pending dates (overdue, today and the next 7 days)</label>
+    <label style="display:flex;gap:8px;margin-top:8px;cursor:pointer"><input type="radio" name="prw" value="sum"> Summary — one line per employee</label></div>
+    <div class="mdl-f"><button class="btn ghost" data-x="no">Cancel</button><button class="btn c" data-x="yes">${ic('print', 'sm')} Print</button></div>`);
+  ov.addEventListener('click', e => {
+    const b = e.target.closest('[data-x],[data-act="close"]'); if (!b) return;
+    const what = (ov.querySelector('input[name="prw"]:checked') || {}).value;
+    closeModal(); if (b.dataset.x !== 'yes') return;
+    const title = company + ' Checklist — by employee';
+    if (what === 'sum') {
+      return printDoc(title, printHead(title, people.length + ' employees') + printTable([['#', 'n'], ['Employee'], ['Department'], ['EmpID'], ['Tasks', 'n'], ['Paused', 'n'], ['Due today', 'n'], ['Overdue', 'n'], ['Done 30 d', 'n'], ['Missed 30 d', 'n']],
+        people.map((p, i) => [i + 1, p.name, p.dept, p.id, p.tasks, p.paused || '', p.today || '', p.overdue || '', p.done30, p.missed30 || ''])));
+    }
+    const until = addD(TODAY(), 7);
+    printDoc(title, people.map((p, i) => {
+      const pt = prPersonTasks(p.id);
+      const due = what === 'due' ? pt.rows.filter(c => c.status === 'Pending' && c.due <= until).sort((a, b) => a.due.localeCompare(b.due)) : null;
+      return printHead(p.name + ' — ' + company + ' Checklist', [p.dept, p.id].filter(Boolean).join(' · '), i > 0) + pt.html + (due ? printTable(PR_DATE_COLS, prDateRows(due), { title: 'Pending dates — overdue, today and next 7 days (' + due.length + ')', empty: 'Nothing pending.' }) : '');
+    }).join(''));
+  });
+}
+
 /* ---------- Checklist → By Employee: one person's recurring tasks and every date, with all actions ---------- */
 function openScheduleAddModal(empId) {
   const s = { freq: 'W', weekdays: [1], monthDay: '', start: TODAY(), end: '', task: '', empId };
@@ -1124,11 +1228,12 @@ function cpList(el) {
   el.innerHTML = `<div class="card checklist-card">
     <div class="lk-title">${company} Checklist — by employee</div>
     <div class="muted" style="margin:-4px 0 12px">Click a person to see all their checklist tasks and dates — add, edit, pause or delete from there.</div>
-    <div class="subbar checklist-tools"><div class="inp-ic" style="min-width:240px;flex:1;max-width:380px">${ic('search')}<input class="inp outl" id="cpQ" placeholder="Search name or department" value="${esc(S.f.cpQ || '')}"></div></div>
+    <div class="subbar checklist-tools"><div class="inp-ic" style="min-width:240px;flex:1;max-width:380px">${ic('search')}<input class="inp outl" id="cpQ" placeholder="Search name or department" value="${esc(S.f.cpQ || '')}"></div>${prBtn('data-cpprint="1"', 'Print all')}</div>
     <div id="cpl"></div></div>`;
   const all = cpPeople().sort((a, b) => a.name.localeCompare(b.name));
   const draw = () => {
     const list = all.filter(p => has(p.name + ' ' + p.dept + ' ' + p.loc + ' ' + p.id, S.f.cpQ || ''));
+    S.cpShown = list;
     $('#cpl').innerHTML = list.length ? `<div class="cp-grid">${list.map(p => `<button class="cp-card" data-cp="${esc(p.id)}">
       <div class="cp-nm">${esc(p.name)}</div><div class="cp-sub">${esc([p.dept, p.id].filter(Boolean).join(' · '))}</div>
       <div class="cp-st"><span><b class="num">${p.tasks}</b> task${p.tasks === 1 ? '' : 's'}${p.paused ? ` · ${p.paused} paused` : ''}</span>${p.today ? `<span class="st amber">${p.today} today</span>` : ''}${p.overdue ? `<span class="st red">${p.overdue} overdue</span>` : ''}</div>
@@ -1136,6 +1241,7 @@ function cpList(el) {
       : emptyState('users', 'Nobody found', 'Try another name.');
   };
   bindInput('cpQ', 'cpQ', draw);
+  $('[data-cpprint]', el).addEventListener('click', () => printPeopleDialog(S.cpShown || []));
   $('#cpl').addEventListener('click', e => { const b = e.target.closest('[data-cp]'); if (!b) return; S.f.clPerson = b.dataset.cp; S.f.cpSch = ''; S.f.cpPage = 0; S.cpSel = new Set(); S.clSel.clear(); VIEWS['cl/people'](el); window.scrollTo(0, 0); });
   draw();
 }
@@ -1155,7 +1261,7 @@ function cpPerson(el, empId) {
     <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:6px">
       <div><div class="cp-title">${esc(p.name)}</div><div class="muted">${esc([p.dept, empId, company + ' Checklist'].filter(Boolean).join(' · '))}</div>
         <div class="cp-st" style="margin-top:8px"><span><b class="num">${live.length}</b> recurring task${live.length === 1 ? '' : 's'}</span>${p.today ? `<span class="st amber">${p.today} due today</span>` : ''}${p.overdue ? `<span class="st red">${p.overdue} overdue</span>` : ''}<span class="muted">Last 30 days: ${p.done30 || 0} done, ${p.missed30 || 0} missed</span></div></div>
-      <div class="acts"><button class="btn c" data-cpadd="1">${ic('plus', 'sm')} Add task</button>${live.length ? `<button class="btn o red" data-cpdelall="1">${ic('trash', 'sm')} Delete all tasks</button>` : ''}</div></div>
+      <div class="acts">${prBtn('data-cpprint1="1"')}<button class="btn c" data-cpadd="1">${ic('plus', 'sm')} Add task</button>${live.length ? `<button class="btn o red" data-cpdelall="1">${ic('trash', 'sm')} Delete all tasks</button>` : ''}</div></div>
     <h3 class="cp-h">Recurring tasks <span class="muted" style="font-weight:400">— each one is a "kind" of task; deleting it removes it on every date</span></h3>
     <div class="subbar checklist-tools">${segHtml('cpShow', S.f.cpShow, [['live', 'Running'], ['deleted', 'Deleted']])}</div>
     <div class="bulkbar" id="cpBulk"></div><div id="cpS"></div>
@@ -1183,6 +1289,7 @@ function cpPerson(el, empId) {
     let list = rows.filter(c => (!sch || c.sch === sch) && (st === 'all' ? c.status !== 'Cancelled' : st === 'pending' ? c.status === 'Pending' : st === 'done' ? c.status === 'Completed' : st === 'missed' ? c.status === 'Not Done' : c.status === 'Cancelled'));
     list.sort((a, b) => st === 'pending' ? a.due.localeCompare(b.due) : b.due.localeCompare(a.due));
     const s1 = sch && schAll.find(s => s.id === sch);
+    S.cpDates = { list, label: ({ pending: 'Pending', done: 'Done', missed: 'Not done', deleted: 'Deleted', all: 'All' }[st]) + (s1 ? ' · only “' + s1.task.split('\n')[0].slice(0, 60) + '”' : '') };
     $('#cpSchF').innerHTML = s1 ? `<span class="chip acc">Only: ${esc(s1.task.split('\n')[0].slice(0, 60))} <button class="icon-btn" data-cpsch="" title="Show all tasks" style="margin-left:4px">✕</button></span>` : '';
     const per = 100, pages = Math.max(1, Math.ceil(list.length / per));
     if ((S.f.cpPage || 0) >= pages) S.f.cpPage = 0;
@@ -1206,6 +1313,7 @@ function cpPerson(el, empId) {
     const t = e.target;
     if (t.closest('[data-cpback]')) { S.f.clPerson = ''; S.clSel.clear(); VIEWS['cl/people'](el); return; }
     if (t.closest('[data-cpadd]')) return openScheduleAddModal(empId);
+    if (t.closest('[data-cpprint1]')) return printPerson(empId, S.cpDates.list, S.cpDates.label);
     if (t.closest('[data-cpdelall]')) return schDeleteDialog(live.map(s => s.id));
     if (t.closest('[data-cpdelsel]')) return schDeleteDialog([...S.cpSel]);
     if (t.closest('[data-cpclr]')) { S.cpSel.clear(); return drawS(); }
@@ -1230,13 +1338,14 @@ VIEWS['cl/history'] = el => {
   el.innerHTML = `<div class="card checklist-card">
     <div class="lk-title">Checklist History</div>
     ${F.html(false)}
-    <div class="subbar checklist-tools">${segHtml('hRes', S.f.hRes, [['done', 'Done'], ['on', 'On time'], ['late', 'Late'], ['proof', 'With proof'], ['missed', 'Not done'], ['deleted', 'Deleted']])}<span class="muted" style="font-size:13px">Checklist history</span></div>
+    <div class="subbar checklist-tools">${segHtml('hRes', S.f.hRes, [['done', 'Done'], ['on', 'On time'], ['late', 'Late'], ['proof', 'With proof'], ['missed', 'Not done'], ['deleted', 'Deleted']])}<span class="muted" style="font-size:13px">Checklist history</span>${prBtn('data-act="prHist"')}</div>
     <div id="ht"></div></div>`;
   const draw = () => {
     const delMode = S.f.hRes === 'deleted';
     let list = checklistRows().filter(c => (delMode ? c.status === 'Cancelled' : S.f.hRes === 'missed' ? c.status === 'Not Done' : c.status === 'Completed') && (!S.f.hName || rosterName(c.name) === S.f.hName) && (!S.f.hDept || (c.dept || '') === S.f.hDept) && has(c.task + ' ' + personHay(c.empId, c.name), S.f.hQ));
     if (S.f.hRes === 'on') list = list.filter(c => c.onTime === 'Yes'); if (S.f.hRes === 'late') list = list.filter(c => c.onTime === 'No'); if (S.f.hRes === 'proof') list = list.filter(c => c.proof);
     list.sort((a, b) => delMode ? (b.deleted || b.due).localeCompare(a.deleted || a.due) : (b.actual || b.due).localeCompare(a.actual || a.due));
+    S.hFiltered = list;
     if (delMode) {
       $('#ht').innerHTML = list.length ? `<div style="overflow-x:auto"><table class="tbl lk"><thead><tr><th></th><th>Name</th><th>Task</th><th>Planned</th><th>Was</th><th>Deleted</th><th>Reason</th><th></th></tr></thead><tbody>${list.slice(0, 500).map((c, i) => `
         <tr><td class="idx">${i + 1}.</td><td data-l="Name" class="nm">${esc(rosterName(c.name) || clName(c.empId, c.name))}</td><td data-l="Task"><div class="task">${esc(c.task)}</div></td><td data-l="Planned" class="num">${dmy(c.due)}</td>
@@ -1333,14 +1442,14 @@ function emView(key) {
       el.innerHTML = `
       <div class="card score-board" data-reference="${!!r.reference}">
         <div class="score-heading"><div><h2>${esc(P.title)} <span>EM Score</span></h2><small>${dmy(P.from)} – ${dmy(P.to)}</small></div>
-        <div class="score-metrics"><span>Average <b>${scChip(avg === 'N/A' ? avg : Math.round(avg * 100) / 100,true)}</b></span><span>Perfect <b>${best}</b></span><span>Below −50% <b>${weak}</b></span></div>
+        <div class="score-metrics"><span>Average <b>${scChip(avg === 'N/A' ? avg : Math.round(avg * 100) / 100,true)}</b></span><span>Perfect <b>${best}</b></span><span>Below −50% <b>${weak}</b></span>${prBtn('data-act="prEm"')}</div>
         <details class="score-options"><summary>Score details &amp; tools${r.live && r.live.error ? ' · Sync warning' : ''}</summary><div class="score-panel">
         <div class="btns">${r.live && r.live.url ? `<a class="btn o" href="${esc(r.live.url)}" target="_blank" rel="noopener" title="${r.live.error ? esc(r.live.error) : 'Live sheet in Drive' + (r.live.at ? ' · synced ' + esc(r.live.at) : '')}">${ic('file', 'sm')} Live sheet${r.live.error ? ' ⚠' : ''}</a>` : ''}<a class="btn ghost" href="${esc(r.sheetUrl)}" target="_blank" rel="noopener">Database</a><button class="btn o" data-act="emDownload" data-id="${esc(key)}" title="Excel file: score, per system, every task, corrections">${ic('download', 'sm')} Download Excel</button><button class="btn c" data-act="emWrite">${ic('refresh', 'sm')} Update sheet now</button></div>
         ${r.live && r.live.error ? `<p class="score-warning">${esc(r.live.error)}</p>` : ''}
         <div class="em-formula">
           <div><b>Work Completion</b> = done ÷ assigned × 100 − 100</div>
           <div><b>Work Done On Time</b> = done by the planned date &amp; time ÷ done × 100 − 100 (delayed work is <b>not</b> on time) · tasks = Checklist + Delegation + FMS, each <b>on time</b>, <b>delayed</b> or <b>pending</b></div>
-          <div><b>Final Score</b> = Checklist 40% + FMS (D2C / Hiring / Firing / Sales &amp; Purchase Rejection) 40% + Delegation 20% · no FMS → Checklist 80% + Delegation 20% · no Checklist → FMS 80% + Delegation 20% · Monday–Saturday · <b>0</b> = best, <b>−100</b> = worst</div>
+          <div><b>Final Score</b> = Checklist 40% + FMS (D2C / Hiring / Firing / Sales &amp; Purchase Rejection) 40% + Delegation 20% · no FMS → Checklist 80% + Delegation 20% · no Checklist → FMS 80% + Delegation 20% · Office Monday–Saturday, Factory Monday–Sunday except Friday · <b>0</b> = best, <b>−100</b> = worst</div>
         </div>
         ${emSourceNote(r)}
         ${emFmsBox(r)}
@@ -1435,7 +1544,7 @@ function emWorkbook(r) {
   const head = ['EmpID', 'Name', 'Location', 'Final Score', 'Checklist Score', 'FMS Score', 'Delegation (20%)', 'Tasks Assigned', 'On Time', 'Delayed', 'Pending', 'Status']
     .concat(...EM_SYSK.map(k => [EM_SYS_SHORT[k] + ' WC', EM_SYS_SHORT[k] + ' WOT']));
   const src = r.fms && r.fms.failed.length ? '  ·  FMS sheet not read: ' + r.fms.failed.join(' · ') : '';
-  const sum = { name: 'EM Score', rows: [['EM Score — ' + P.title + ' (' + range + ')'], ['Final Score = Checklist 40% + FMS 40% + Delegation 20% (no FMS: Checklist 80%; no Checklist: FMS 80%)  ·  Monday–Saturday  ·  0 = best, −100 = worst  ·  Tasks = Checklist + Delegation + FMS  ·  WC = Work Completion, WOT = Work Done On Time  ·  N/A = no task due, blank = system does not apply' + src + '  ·  downloaded ' + new Date().toLocaleString('en-GB')], [], head], styles: [2, 4, 0, 1], widths: [9, 26, 15, 11, 11, 11, 12, 10, 9, 9, 9, 9].concat(Array(10).fill(11)), freeze: 4 };
+  const sum = { name: 'EM Score', rows: [['EM Score — ' + P.title + ' (' + range + ')'], ['Final Score = Checklist 40% + FMS 40% + Delegation 20% (no FMS: Checklist 80%; no Checklist: FMS 80%)  ·  Office Monday–Saturday, Factory Monday–Sunday except Friday  ·  0 = best, −100 = worst  ·  Tasks = Checklist + Delegation + FMS  ·  WC = Work Completion, WOT = Work Done On Time  ·  N/A = no task due, blank = system does not apply' + src + '  ·  downloaded ' + new Date().toLocaleString('en-GB')], [], head], styles: [2, 4, 0, 1], widths: [9, 26, 15, 11, 11, 11, 12, 10, 9, 9, 9, 9].concat(Array(10).fill(11)), freeze: 4 };
   let last = null;
   r.rows.forEach(z => {
     if (z.location !== last) { sum.rows.push([z.location || 'Other'].concat(Array(head.length - 1).fill(''))); sum.styles.push(5); last = z.location; }
