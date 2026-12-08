@@ -1052,6 +1052,11 @@ function api_emCommits(token) {
 /** f = {empId, week (a Monday, this week or later), target (−100 … 0), note} · target '' = remove the commitment */
 function api_emCommit(token, f) {
   requireAdmin_(token);
+  return emSaveCommit_(f, 'App');
+}
+
+/** saves (or with target '' removes) one commitment · by = who set it ('App' = HR / Director, 'Employee (name)' = the person) */
+function emSaveCommit_(f, by) {
   f = f || {};
   return withLock_(function () {
     const emp = getEmployee_(String(f.empId || ''));
@@ -1066,10 +1071,10 @@ function api_emCommit(token, f) {
     }
     const target = Number(f.target);
     if (!isFinite(target) || target < -100 || target > 0) throw new Error('The committed score must be between −100 and 0 (0 = best).');
-    const rec = { EmpID: String(emp.EmpID), Name: emp.Name, Week: week, Target: emRound_(target), Note: String(f.note || '').trim().slice(0, 300), UpdatedAt: new Date() };
+    const rec = { EmpID: String(emp.EmpID), Name: emp.Name, Week: week, Target: emRound_(target), Note: String(f.note || '').trim().slice(0, 300), UpdatedAt: new Date(), CreatedBy: by || 'App' };   // CreatedBy = who set it last
     if (old) updateObj_(SHEET.COMMIT, old._row, rec);
-    else { rec.CreatedAt = new Date(); rec.CreatedBy = 'App'; appendRows_(SHEET.COMMIT, [rec]); }
-    log_('App', 'EM_COMMIT', String(emp.EmpID), week + ' → ' + rec.Target + (rec.Note ? ' · ' + rec.Note : ''));
+    else { rec.CreatedAt = new Date(); appendRows_(SHEET.COMMIT, [rec]); }
+    log_(by || 'App', 'EM_COMMIT', String(emp.EmpID), week + ' → ' + rec.Target + (rec.Note ? ' · ' + rec.Note : ''));
     return emCommitToClient_(Object.assign({}, old || {}, rec));
   });
 }

@@ -257,7 +257,7 @@ function tabsOf(mod) {
     del: [['del/add', 'Add New Task', 'taskadd'], ['del/follow', 'Follow Up', 'rev', fol.length, fol.some(x => x.planned < t)], ['del/pending', 'All Pending Tasks', 'clip', p.length], ['del/done', 'Completed', 'done'], ['del/dash', 'Dashboard', 'chart']],
     cl: [['cl/list', 'Checklist', 'list', clToday, false], ['cl/people', 'By Employee', 'users'], ['cl/add', 'Add Task', 'taskadd'], ['cl/history', 'History', 'done']],
     em: [['em/last', 'Last Week', 'chart'], ['em/week', 'This Week', 'cal'], ['em/month', 'This Month', 'cal'], ['em/lastMonth', 'Last Month', 'cal'], ['em/compare', 'Old vs New', 'repeat']],
-    set: [['set/employees', 'Employees', 'users', S.data.employees.filter(e => e.Active).length], ['set/holidays', 'Holidays', 'cal'], ['set/email', 'Emails', 'mail'], ['set/health', 'Data health', 'alert', healthIssues().reduce((n, x) => n + x.items.length, 0)], ['set/settings', 'Settings', 'gear']],
+    set: [['set/employees', 'Employees', 'users', S.data.employees.filter(e => e.Active).length], ['set/logins', 'Logins', 'user'], ['set/helpdesk', 'Help Desk', 'send'], ['set/holidays', 'Holidays', 'cal'], ['set/email', 'Emails', 'mail'], ['set/health', 'Data health', 'alert', healthIssues().reduce((n, x) => n + x.items.length, 0)], ['set/settings', 'Settings', 'gear']],
   }[mod];
 }
 function render() {
@@ -298,7 +298,7 @@ document.addEventListener('click', e => {
   }
   if (md) { const cur = S.route.split('/')[0]; if (md.dataset.mod === 'set' && cur !== 'set') S.prevMod = cur; S.route = S.last[md.dataset.mod]; store.set(TK + '_r', S.route); render(); window.scrollTo(0, 0); return; }
   const r = e.target.closest('[data-route]');
-  if (r) { S.route = r.dataset.route; store.set(TK + '_r', S.route); render(); window.scrollTo(0, 0); return; }
+  if (r) { if (S.route !== r.dataset.route) S.lg = S.hd = S.mailAcct = null; S.route = r.dataset.route; store.set(TK + '_r', S.route); render(); window.scrollTo(0, 0); return; }
   const a = e.target.closest('[data-act]');
   if (!a) return;
   const H = ACTIONS[a.dataset.act];
@@ -1662,9 +1662,9 @@ function emCommitView(el, modeBar, bindMode) {
         <div class="score-metrics"><span>Committed for next week <b>${committed}</b> of ${scoredAll}</span></div></div>
         <div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span>Every person sees how they did <b>last week</b> and how <b>this week</b> is going, then commits to the score they will reach <b>next week</b> (−100 to 0, 0 = best). This week's target = what was committed last week. HR / Director set it now; each employee will set their own once employee logins are open.</span></div>
         <div class="toolbar em-filters" style="grid-template-columns:1fr auto">${searchBox('ctQ', 'Search name, ID or location', S.f.ctQ, 'user')}${segHtml('ctOnly', S.f.ctOnly, [['scored', 'With tasks'], ['all', 'All employees']])}</div>
-        ${groups.size ? `<div class="tbl-wrap"><table class="tbl em"><thead><tr><th>EmpID</th><th>Name</th><th>Location</th><th>Last week</th><th>This week<div class="sub">so far</div></th><th>Change</th><th>This week's target</th><th>Next week commitment</th></tr></thead><tbody>${Array.from(groups, ([g, list]) => `<tr class="loc"><td colspan="8">${esc(g)}</td></tr>` + list.map(x => `
+        ${groups.size ? `<div class="tbl-wrap"><table class="tbl em"><thead><tr><th>EmpID</th><th>Name</th><th>Location</th><th>Last Week</th><th>This Week<div class="sub">so far</div></th><th>Difference<div class="sub">this week vs last</div></th><th>This Week's Target</th><th>Next Week's Commitment</th></tr></thead><tbody>${Array.from(groups, ([g, list]) => `<tr class="loc"><td colspan="8">${esc(g)}</td></tr>` + list.map(x => `
           <tr><td data-l="EmpID" class="num">${esc(x.empId)}</td><td data-l="Name"><b style="font-weight:500">${esc(x.name)}</b></td><td data-l="Location">${esc(emGroup(x))}</td>
-            <td data-l="Last week">${scChip(x.last, true)}</td><td data-l="This week">${scChip(x.week, true)}</td><td data-l="Change" class="num">${diff(x)}</td><td data-l="This week's target">${target(x)}</td><td data-l="Next week">${nextCell(x)}</td></tr>`).join('')).join('')}</tbody></table></div>`
+            <td data-l="Last Week">${scChip(x.last, true)}</td><td data-l="This Week">${scChip(x.week, true)}</td><td data-l="Difference" class="num">${diff(x)}</td><td data-l="This Week's Target">${target(x)}</td><td data-l="Next Week's Commitment">${nextCell(x)}</td></tr>`).join('')).join('')}</tbody></table></div>`
           : emptyState('chart', 'Nobody to show', 'Try another search, or choose "All employees".')}
         <div class="foot em-legend">Change = this week so far − last week (▲ better) · on track = this week's score so far is at or above the target · this week is live: tasks due today count once they are done</div>
       </div>`;
@@ -1871,6 +1871,168 @@ function openEmployeeModal(id, fromEm) {
   })));
 }
 
+/* ---------------- Logins: employee sign-in accounts (server) ---------------- */
+const isoTime = iso => { if (!iso) return '—'; const d = new Date(new Date(iso).getTime() + 330 * 60000).toISOString(); return dmy(d.slice(0, 10)) + ' ' + d.slice(11, 16); };
+const msDate = ms => dmy(new Date(Number(ms) + 330 * 60000).toISOString().slice(0, 10));
+const lgChip = (color, label, detail) => `<span class="st ${color}">${esc(label)}</span>${detail ? `<div class="sub">${esc(detail)}</div>` : ''}`;
+function loginState(r) {
+  const i = r.invite;
+  if (r.sameAs) return lgChip('gray', 'Same person as ' + r.sameAsName, 'uses the login of ' + r.sameAs + ' · their tasks show there');
+  if (r.account === 'on') return lgChip('green', 'Has login', r.lastLogin ? 'last sign-in ' + isoTime(r.lastLogin) : 'not signed in yet');
+  if (r.account === 'off') return '<span class="st gray">Switched off</span>';
+  if (i && i.valid && i.error) return lgChip('red', 'Email failed', i.error);
+  if (i && i.valid && i.sent) return lgChip('amber', 'Link sent', isoTime(i.sent) + ' · works till ' + msDate(i.expires));
+  if (i && i.valid) return lgChip('amber', 'Link made', 'copied ' + isoTime(i.created) + ' · works till ' + msDate(i.expires));
+  if (i && !i.used) return lgChip('red', 'Link expired', 'send a new one');
+  return '<span class="st gray">No login</span>';
+}
+VIEWS['set/logins'] = el => {
+  if (!S.lg) {
+    el.innerHTML = '<div class="card"><div class="boot" style="min-height:200px"><div class="spinner"></div><div>Loading logins…</div></div></div>';
+    api('api_logins').then(r => { S.lg = r; if (S.route === 'set/logins') VIEWS['set/logins'](el); }).catch(e => { el.innerHTML = `<div class="card"><div class="boot" style="min-height:200px"><div>${esc(e.message)}</div></div></div>`; });
+    return;
+  }
+  const L = S.lg, rows = L.rows.filter(r => r.active), job = L.job, people = rows.filter(r => !r.sameAs);
+  const n = k => people.filter(r => k(r)).length;
+  const hasLogin = n(r => r.account === 'on'), waiting = n(r => r.account === 'none' && r.invite && r.invite.valid), none = n(r => r.account === 'none' && !(r.invite && r.invite.valid));
+  S.f.lgK = S.f.lgK || 'all';
+  const canAll = L.mail && L.targets > 0 && !(job && job.running);
+  el.innerHTML = `${!L.mail ? `<div class="note">${ic('alert', 'sm')}<span><b>Email is not set up yet</b>, so links cannot be emailed. Set it up in <a data-route="set/email" style="cursor:pointer;text-decoration:underline">Emails → Email account</a>. Until then you can use <b>Copy link</b> and send it on WhatsApp.</span></div>` : ''}
+    ${L.testMode ? `<div class="note info">${ic('alert', 'sm')}<span><b>Test mode is on</b> — but login-link emails still go to the employees themselves. All other emails (reminders, new tasks) stay in test mode.</span></div>` : ''}
+    <div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+      <div class="kpi"><div class="l">Have a login</div><div class="v num">${hasLogin}</div><div class="s">of ${people.length} active people</div></div>
+      <div class="kpi"><div class="l">Link sent, not used yet</div><div class="v num">${waiting}</div><div class="s">a link works once, for ${L.linkDays} days</div></div>
+      <div class="kpi"><div class="l">No login yet</div><div class="v num">${none}</div><div class="s">${n(r => r.account === 'none' && !r.emailOk)} without a valid email</div></div></div>
+    <div class="card"><div class="card-h"><div><h2>Employee logins</h2><div class="sub">Each person gets an email with a personal link, chooses a password and sees only their own tasks and score.</div></div>
+      <div class="btns"><button class="btn c" id="lgAll" ${canAll ? '' : 'disabled'}>${ic('send', 'sm')} Email login links to ${L.targets} ${L.targets === 1 ? 'person' : 'people'}</button></div></div>
+      ${job ? `<div class="card-b" style="padding-top:0"><div class="note ${job.running ? 'info' : job.failed.length ? '' : 'info'}" style="margin:0">${ic(job.running ? 'clock' : 'mail', 'sm')}<span>${job.running ? `<b>Sending login links… ${job.done} of ${job.total}</b> — you can leave this page; it carries on.` : `<b>Last run: ${job.sent} of ${job.total} emailed</b> (${isoTime(job.finished)}).`}${job.stopped ? ' Stopped: ' + esc(job.stopped) : ''}${job.failed.length ? '<br>Not sent: ' + job.failed.slice(0, 8).map(f => esc(f.name) + ' — ' + esc(f.error)).join(' · ') + (job.failed.length > 8 ? ' …' : '') : ''}</span></div></div>` : ''}
+      <div class="toolbar"><div>${searchBox('lgQ', 'Search name, username, email or department', S.f.lgQ)}</div>${segHtml('lgK', S.f.lgK, [['all', 'All'], ['none', 'No login'], ['sent', 'Link sent'], ['on', 'Has login']])}</div><div id="lgT"></div></div>`;
+  const draw = () => {
+    const k = S.f.lgK;
+    const list = rows.filter(r => has([r.name, r.username, r.email, r.dept, r.empId].join(' '), S.f.lgQ))
+      .filter(r => k === 'all' || (r.sameAs ? false : k === 'on' ? r.account !== 'none' : k === 'sent' ? r.account === 'none' && r.invite && r.invite.valid : r.account === 'none' && !(r.invite && r.invite.valid)))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    $('#lgT').innerHTML = list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Username</th><th>Email</th><th>Login</th><th></th></tr></thead><tbody>${list.map(r => `
+      <tr><td data-l="Name"><div style="display:flex;gap:10px;align-items:center">${avatar(r.name)}<div><b style="font-weight:500">${esc(r.name)}</b><div class="sub">${esc(r.empId)}${r.dept ? ' · ' + esc(r.dept) : ''}</div></div></div></td>
+      <td data-l="Username" class="num">${r.sameAs ? '<span class="faint">—</span>' : esc(r.username)}</td>
+      <td data-l="Email">${r.emailOk ? `<span class="mail">${esc(r.email)}</span>` : lgChip('red', r.email ? 'Not valid' : 'Missing', 'use Copy link')}</td>
+      <td data-l="Login" style="min-width:170px">${loginState(r)}</td>
+      <td><div class="acts">${r.sameAs ? '' : r.account === 'off' ? `<button class="btn o sm" data-act="lgOn" data-id="${esc(r.empId)}">${ic('play', 'sm')} Switch on</button>` : `
+        ${r.emailOk && L.mail ? `<button class="btn o sm" data-act="lgSend" data-id="${esc(r.empId)}" title="Email a new login link">${ic('send', 'sm')} ${r.account === 'on' ? 'Reset link' : r.invite && r.invite.valid ? 'Send again' : 'Send link'}</button>` : ''}
+        <button class="icon-btn" data-act="lgCopy" data-id="${esc(r.empId)}" title="Make a link to share another way (WhatsApp)">${ic('link', 'sm')}</button>
+        ${r.account === 'on' ? `<button class="icon-btn" data-act="lgOff" data-id="${esc(r.empId)}" title="Switch this login off">${ic('pause', 'sm')}</button>` : ''}`}</div></td></tr>`).join('')}</tbody></table></div><div class="foot">${list.length} people</div>` : emptyState('users', 'Nobody here');
+  };
+  bindInput('lgQ', 'lgQ', draw);
+  $$('#lgK button').forEach(b => b.addEventListener('click', () => { S.f.lgK = b.dataset.k; $$('#lgK button').forEach(x => x.classList.toggle('on', x === b)); draw(); }));
+  draw();
+  $('#lgAll').onclick = e => quiet(busy(e.currentTarget, async () => {
+    if (!(await confirmBox('Email login links?', `<div><b>${L.targets}</b> active ${L.targets === 1 ? 'person has' : 'people have'} a valid email and no login yet. Each gets their own email with a link to choose a password.</div><div class="muted" style="margin-top:8px">People who already have a login, or an unused link, are skipped. Emails go out one by one (about ${Math.max(1, Math.ceil(L.targets * 3 / 60))} min).</div>`, 'Send ' + L.targets + ' emails'))) return;
+    S.lg.job = await api('api_loginSendAll'); lgPoll(); VIEWS['set/logins'](el);
+  }));
+  if (job && job.running) lgPoll();
+};
+function lgPoll() {
+  clearTimeout(S.lgTimer);
+  S.lgTimer = setTimeout(async () => {
+    try {
+      const j = await api('api_loginStatus');
+      if (!j || !j.running) { S.lg = await api('api_logins'); if (j) toast(j.sent + ' login link(s) emailed' + (j.failed.length ? ' · ' + j.failed.length + ' not sent' : '')); }
+      else if (S.lg) S.lg.job = j;
+      if (S.route === 'set/logins') VIEWS['set/logins']($('#view'));
+      if (j && j.running) lgPoll();
+    } catch (e) { lgPoll(); }
+  }, 2500);
+}
+async function lgReload(msg) { S.lg = await api('api_logins'); if (S.route === 'set/logins') VIEWS['set/logins']($('#view')); if (msg) toast(msg); }
+function lgRow(id) { return (S.lg && S.lg.rows.find(r => r.empId === id)) || {}; }
+Object.assign(ACTIONS, {
+  lgSend: (id, btn) => quiet(busy(btn, async () => {
+    const r = lgRow(id);
+    if (r.account === 'on' && !(await confirmBox('Send a reset link?', `<div><b>${esc(r.name)}</b> already has a login (<b>${esc(r.username)}</b>). The new link lets them choose a new password; their old password keeps working until they use it.</div>`, 'Send link'))) return;
+    const x = await api('api_loginSend', id);
+    await lgReload(x.test ? 'Test mode: the email for ' + x.name + ' went to ' + x.to : 'Login link emailed to ' + x.name + ' (' + x.to + ')');
+  })),
+  lgCopy: (id, btn) => quiet(busy(btn, async () => {
+    const r = lgRow(id);
+    if (r.invite && r.invite.valid && r.invite.sent && !(await confirmBox('Make a new link?', `<div>A link was already emailed to <b>${esc(r.name)}</b>. A new link replaces it — the emailed one stops working.</div>`, 'Make new link'))) return;
+    const x = await api('api_loginLink', id);
+    copyText(x.link);
+    const ov = modal(mHead('Login link for ' + esc(x.name), 'Username: ' + esc(x.username)) + `<div class="mdl-b"><div class="field"><label>Link</label><input class="inp" id="lgLink" readonly value="${esc(x.link)}"></div>
+      <div class="muted" style="font-size:13px">Copied. Send it only to ${esc(x.name)} (for example on WhatsApp). It works once, until ${msDate(x.expires)}.</div></div>
+      <div class="mdl-f"><button class="btn ghost" data-act="close">Close</button><button class="btn c" id="lgCp">${ic('link', 'sm')} Copy again</button></div>`);
+    $('#lgLink', ov).addEventListener('focus', ev => ev.target.select());
+    $('#lgCp', ov).onclick = () => { copyText(x.link); $('#lgLink', ov).select(); toast('Link copied'); };
+    lgReload();
+  })),
+  lgOff: (id, btn) => quiet(busy(btn, async () => {
+    const r = lgRow(id);
+    if (!(await confirmBox('Switch off this login?', `<div><b>${esc(r.name)}</b> (${esc(r.username)}) is signed out everywhere and cannot sign in until you switch it on again. Their tasks and score are not changed.</div>`, 'Switch off', true))) return;
+    await api('api_loginActive', id, false); await lgReload('Login switched off');
+  })),
+  lgOn: (id, btn) => quiet(busy(btn, async () => { await api('api_loginActive', id, true); await lgReload('Login switched on'); })),
+  hdView: id => openHelpTicket(id),
+  hdSend: (id, btn) => quiet(busy(btn, async () => { const r = await api('api_helpResend', id); S.hd = null; closeModal(); if (S.route === 'set/helpdesk') VIEWS['set/helpdesk']($('#view')); toast(id + ' emailed to ' + r.to); })),
+});
+
+/* ---------------- Help Desk requests (server) ---------------- */
+VIEWS['set/helpdesk'] = el => {
+  if (!S.hd) {
+    el.innerHTML = '<div class="card"><div class="boot" style="min-height:200px"><div class="spinner"></div><div>Loading Help Desk…</div></div></div>';
+    api('api_helpTickets').then(r => { S.hd = r; if (S.route === 'set/helpdesk') VIEWS['set/helpdesk'](el); }).catch(e => { el.innerHTML = `<div class="card"><div class="boot" style="min-height:200px"><div>${esc(e.message)}</div></div></div>`; });
+    return;
+  }
+  const H = S.hd, waiting = H.rows.filter(t => !t.sent).length;
+  el.innerHTML = `${!H.mail ? `<div class="note">${ic('alert', 'sm')}<span><b>Email is not set up yet</b>, so requests are saved here but not emailed. Set it up in <a data-route="set/email" style="cursor:pointer;text-decoration:underline">Emails → Email account</a>; waiting requests are then sent within 10 minutes.</span></div>` : ''}
+    <div class="card" style="margin-bottom:20px"><div class="card-h"><div><h2>Where requests go</h2><div class="sub">Every Help Desk request (from employees and the team) is emailed here, with its file attached.</div></div></div>
+      <form class="card-b" id="hdForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;padding-top:0"><div class="field" style="flex:1;min-width:240px;margin:0"><label>Help Desk email</label><input class="inp" id="hdMail" type="email" value="${esc(H.recipient)}"></div><button class="btn c" id="hdSave">Save</button></form></div>
+    <div class="card"><div class="card-h"><div><h2>Requests</h2><div class="sub">${H.rows.length} request(s)${waiting ? ' · ' + waiting + ' not emailed yet' : ''}</div></div><button class="btn o" id="hdRe">${ic('refresh', 'sm')} Refresh</button></div>
+    ${H.rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>From</th><th>Request</th><th>File</th><th>Email</th><th></th></tr></thead><tbody>${H.rows.map(t => `
+      <tr><td data-l="Date" class="num" style="white-space:nowrap">${isoTime(t.created)}<div class="sub">${esc(t.id)}</div></td>
+      <td data-l="From"><b style="font-weight:500">${esc(t.name)}</b><div class="sub">${esc([t.company, t.department].filter(Boolean).join(' · '))}</div></td>
+      <td data-l="Request" style="min-width:220px"><span class="st ${t.category === 'Problem' ? 'red' : t.category === 'Query' ? 'violet' : 'green'}">${esc(t.category)}</span> ${esc(t.subject)}<div class="sub">${esc(t.area || '')}</div></td>
+      <td data-l="File">${t.file ? `<a href="admin/help-file?id=${encodeURIComponent(t.id)}" target="_blank" rel="noopener">${ic('file', 'sm')} ${esc(t.file.toUpperCase())}</a>` : '<span class="faint">—</span>'}</td>
+      <td data-l="Email" style="white-space:nowrap">${t.sent ? lgChip('green', 'Sent', isoTime(t.sent)) : lgChip('red', 'Not sent', t.attempts ? t.attempts + ' try(s) · last ' + isoTime(t.lastAttempt) : 'waiting')}</td>
+      <td><div class="acts"><button class="btn o sm" data-act="hdView" data-id="${esc(t.id)}">Open</button></div></td></tr>`).join('')}</tbody></table></div>` : emptyState('mail', 'No requests yet', 'Requests made from the Help Desk page appear here.')}</div>`;
+  $('#hdRe').onclick = e => quiet(busy(e.currentTarget, async () => { S.hd = await api('api_helpTickets'); VIEWS['set/helpdesk'](el); }));
+  $('#hdForm').addEventListener('submit', e => { e.preventDefault(); quiet(busy($('#hdSave'), async () => { await api('api_saveSettings', { HELPDESK_EMAIL: $('#hdMail').value.trim() }); S.hd = await api('api_helpTickets'); VIEWS['set/helpdesk'](el); toast('Saved — new requests go to ' + S.hd.recipient); })); });
+};
+function openHelpTicket(id) {
+  const t = S.hd && S.hd.rows.find(x => x.id === id); if (!t) return;
+  const kv = [['Name', t.name], ['Company', t.company], ['Department', t.department], ['Workplace', t.workplace], ['Site or location', t.location], ['Work area', t.area], ['Reference', t.reference], ['Account', t.account], ['Submitted', isoTime(t.created)], ['Email', t.sent ? 'Sent ' + isoTime(t.sent) : 'Not sent' + (t.attempts ? ' (' + t.attempts + ' try)' : '')]];
+  modal(mHead(esc(t.category) + ' · ' + esc(t.subject), esc(t.id)) + `<div class="mdl-b"><dl class="kv">${kv.filter(x => x[1]).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+    <div class="sec-t" style="margin-top:14px">Description</div><div style="white-space:pre-wrap;line-height:1.6">${esc(t.description)}</div>
+    ${t.file ? `<div style="margin-top:14px"><a class="btn o" href="admin/help-file?id=${encodeURIComponent(t.id)}" target="_blank" rel="noopener">${ic('file', 'sm')} Open attached ${esc(t.file.toUpperCase())}</a></div>` : ''}</div>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Close</button>${S.hd.mail ? `<button class="btn c" data-act="hdSend" data-id="${esc(t.id)}">${ic('send', 'sm')} ${t.sent ? 'Email again' : 'Email now'}</button>` : ''}</div>`, { wide: true });
+}
+
+/* ---------------- Email account (Gmail App Password, server) — top of Settings → Emails ---------------- */
+function drawMailAccount(box) {
+  const m = S.mailAcct;
+  if (!m) { box.innerHTML = ''; api('api_mailStatus').then(r => { S.mailAcct = r; if (document.body.contains(box)) drawMailAccount(box); }).catch(() => {}); return; }
+  const failNewer = m.lastFail && (!m.lastOk || m.lastFail.at > m.lastOk.at);
+  const form = `<form class="card-b form" id="maForm" style="border-top:1px solid var(--line2)" autocomplete="off">
+      <div class="row2"><div class="field"><label>Gmail address the app sends from</label><input class="inp" id="maUser" type="email" value="${esc(m.user || 'pc.zvsteels@gmail.com')}" autocomplete="off"></div>
+        <div class="field"><label>Gmail App Password</label><input class="inp" id="maPass" type="password" autocomplete="new-password" placeholder="16 letters, e.g. abcd efgh ijkl mnop"><div class="help">Not the normal Gmail password. Make one at <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a> (2-Step Verification must be on), name it “ZV Task Hub”, and paste the 16 letters here. It is saved only on the server and never shown again.</div></div></div>
+      <div class="btns"><button class="btn c" id="maSave">${ic('check', 'sm')} Save and send a test email</button>${m.configured ? '<button type="button" class="btn ghost" id="maCancel">Cancel</button>' : ''}</div></form>`;
+  box.innerHTML = `<div class="card" style="margin-bottom:20px"><div class="card-h"><div><h2>Email account</h2><div class="sub">The Gmail account every email of the app is sent from</div></div>
+      ${m.configured && m.canEdit ? `<button class="btn o" id="maEdit">${ic('edit', 'sm')} Change</button>` : ''}</div>
+    <div class="card-b" style="padding-top:0">${m.configured
+      ? `<div class="note ${failNewer ? '' : 'info'}" style="margin:0 0 12px">${ic(failNewer ? 'alert' : 'check', 'sm')}<span>Sending from <b>${esc(m.user)}</b> · ${m.sentToday} sent in the last 24 hours (limit ${m.limit}).${m.lastOk ? ' Last sent ' + isoTime(m.lastOk.at) + '.' : ''}${failNewer ? `<br><b>Last email failed</b> (${isoTime(m.lastFail.at)}, to ${esc(m.lastFail.rcpt)}): ${esc(m.lastFail.error || '')}` : ''}</span></div>
+         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end"><div class="field" style="flex:1;min-width:240px;margin:0"><label>Send a test email to</label><input class="inp" id="maTo" type="email" value="${esc(S.data.settings.ADMIN_EMAIL || m.user)}"></div><button class="btn o" id="maTest">${ic('mail', 'sm')} Send test email</button></div>`
+      : `<div class="note" style="margin:0">${ic('alert', 'sm')}<span><b>Email is not set up — the app sends no emails at all</b> (reminders, login links and Help Desk requests wait).${m.canEdit ? ' Enter the Gmail App Password below.' : ' Ask the Director or HR to set it up.'}</span></div>`}</div>
+    ${m.canEdit && !m.configured ? form : '<div id="maFormBox"></div>'}</div>`;
+  const bindForm = () => {
+    $('#maForm', box).addEventListener('submit', e => { e.preventDefault(); quiet(busy($('#maSave', box), async () => {
+      S.mailAcct = await api('api_mailSetup', { user: $('#maUser', box).value, pass: $('#maPass', box).value });
+      drawMailAccount(box); toast('Email account saved — a test email was sent to ' + S.mailAcct.user);
+    })); });
+    const c = $('#maCancel', box); if (c) c.onclick = () => drawMailAccount(box);
+  };
+  if (m.canEdit && !m.configured) bindForm();
+  const ed = $('#maEdit', box); if (ed) ed.onclick = () => { $('#maFormBox', box).outerHTML = form; bindForm(); $('#maPass', box).focus(); };
+  const tb = $('#maTest', box); if (tb) tb.onclick = e => quiet(busy(e.currentTarget, async () => { S.mailAcct = await api('api_mailTest', $('#maTo', box).value); drawMailAccount(box); toast('Test email sent to ' + $('#maTo', box).value); }));
+}
+
 VIEWS['set/holidays'] = el => {
   const today = TODAY(), list = S.data.holidays.slice().sort((a, b) => a.date.localeCompare(b.date));
   el.innerHTML = `<div class="card"><div class="card-h"><div><h2>Holidays</h2><div class="sub">Sundays are always off. On a holiday, daily checklist tasks are skipped and other checklist tasks move to the previous working day.</div></div></div>
@@ -1882,7 +2044,7 @@ VIEWS['set/holidays'] = el => {
 VIEWS['set/email'] = el => {
   const m = S.data.mail;
   const KIND = { DEL_ASSIGN: 'New task', DEL_REVISE: 'Date revised', DEL_REMIND: '2-day reminder', DEL_NUDGE: 'Follow-up', CL_TODAY: 'Checklist due today', CL_NUDGE: 'Checklist reminder', CL_ASSIGN: 'New checklist task' };
-  el.innerHTML = `<div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+  el.innerHTML = `<div id="mailAcct"></div><div class="kpis" style="grid-template-columns:repeat(3,1fr)">
       <div class="kpi"><div class="l">Emails left today</div><div class="v num">${m.quota}</div><div class="s">Gmail daily limit</div></div>
       <div class="kpi"><div class="l">Waiting to send</div><div class="v num">${m.queued}</div><div class="s">sent every 10 minutes</div></div>
       <div class="kpi"><div class="l">Tomorrow ${esc(S.data.settings.REMINDER_HOUR)}:00 run</div><div class="v num">${m.forecast ? m.forecast[0].total : '—'}</div><div class="s">${m.forecast ? (m.forecast[0].autoMail === 'off' ? 'Delegation automail is OFF' : m.forecast[0].delegation + ' delegation reminder(s) · checklist: manual only') : ''}${m.forecast && m.forecast[0].total > m.quota ? ' · <b style="color:var(--red)">above the daily limit</b>' : ''}</div></div></div>
@@ -1895,6 +2057,7 @@ VIEWS['set/email'] = el => {
       <button class="btn c" id="aTest">${ic('mail', 'sm')} Send sample to test inbox</button>
       <div class="muted" style="width:100%;font-size:12.5px">Builds the exact email this person would get for one of their real pending tasks and sends it only to <b>${esc(S.data.settings.TEST_EMAIL || S.data.settings.ADMIN_EMAIL)}</b>.</div></div>
     ${m.recent.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>To</th><th>Type</th><th>Queued</th><th>Status</th></tr></thead><tbody>${m.recent.map(r => `<tr><td data-l="To">${esc(r.name)}<div class="sub">${esc(r.to)}</div></td><td data-l="Type">${esc(KIND[r.kind] || r.kind)}</td><td data-l="Queued" class="num">${fmtDT(r.created)}</td><td data-l="Status">${(() => { const st = mailState({ s: r.status, t: r.sent || r.created, test: /^TEST/.test(r.error || ''), why: r.error }); return rmHtml(st.k, st.l, st.d); })()}${r.sent && r.status === 'Sent' ? `<div class="sub">${fmtDT(r.sent)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : emptyState('mail', 'No emails yet')}</div>`;
+  drawMailAccount($('#mailAcct'));
   $('#aTest').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_testEmail', $('#tPerson').value, $('#tKind').value); toast('Sample for ' + r.person + ' sent to ' + r.to + (r.emailStatus !== 'ok' ? ' — note: real emails to this person are on hold (' + r.emailStatus + ')' : '')); }));
   $('#aMorning').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_runMorningNow'); await refresh(`${r.sent} email(s) sent`); }));
   $('#aRetry').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_retryFailed'); await refresh(`${r.sent} email(s) sent`); }));

@@ -279,7 +279,7 @@ function installTriggers() {
  * SETTINGS
  * ========================================================================= */
 
-const SETTING_KEYS = ['ORG_NAME', 'ADMIN_EMAIL', 'TEST_MODE', 'TEST_EMAIL', 'CC_ADMIN', 'REMINDER_HOUR', 'WEBAPP_URL', 'PROOF_VIEWERS', 'AUTO_MAIL', 'EM_LIVE_SHEET_ID'];
+const SETTING_KEYS = ['ORG_NAME', 'ADMIN_EMAIL', 'TEST_MODE', 'TEST_EMAIL', 'CC_ADMIN', 'REMINDER_HOUR', 'WEBAPP_URL', 'PROOF_VIEWERS', 'AUTO_MAIL', 'EM_LIVE_SHEET_ID', 'HELPDESK_EMAIL'];
 
 function getSetting_(key, def) {
   const v = PropertiesService.getScriptProperties().getProperty(key);
@@ -298,6 +298,7 @@ function getSettings_() {
     REMINDER_HOUR: getSetting_('REMINDER_HOUR', '9'),
     WEBAPP_URL: webAppUrl_(),
     PROOF_VIEWERS: getSetting_('PROOF_VIEWERS', ''),
+    HELPDESK_EMAIL: getSetting_('HELPDESK_EMAIL', 'pc.zvsteels@gmail.com'),   // where Help Desk requests are emailed (server version)
     PROOF_FOLDER_URL: (function () { try { return DriveApp.getFolderById(ensureProofFolder_()).getUrl(); } catch (e) { return ''; } })(),
     SHEET_URL: SpreadsheetApp.getActive().getUrl(),
   };
@@ -313,6 +314,7 @@ function api_saveSettings(token, s) {
   }
   if (s.ADMIN_EMAIL && !isEmail_(s.ADMIN_EMAIL)) throw new Error('Reply-to email is not valid.');
   if (s.TEST_EMAIL && !isEmail_(s.TEST_EMAIL)) throw new Error('Test email is not valid.');
+  if (s.HELPDESK_EMAIL !== undefined && !isEmail_(s.HELPDESK_EMAIL)) throw new Error('Help Desk email is not valid.');
   if (s.TEST_MODE !== undefined && ['on', 'off'].indexOf(s.TEST_MODE) < 0) throw new Error('Test mode must be on or off.');
   if (s.AUTO_MAIL !== undefined && ['on', 'off'].indexOf(s.AUTO_MAIL) < 0) throw new Error('Automail must be on or off.');
   const viewers = String(s.PROOF_VIEWERS || '').split(/[,\s;]+/).filter(Boolean);

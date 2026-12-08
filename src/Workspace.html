@@ -27,6 +27,8 @@ dialog{border:1px solid var(--line);border-radius:10px;width:min(440px,calc(100%
 .source-filters button[aria-pressed=true]{color:var(--accent);background:var(--tint);border-color:var(--accent)}
 .source-filters .count{min-width:21px;text-align:center;padding:1px 5px;border-radius:5px;background:#eef1f5;color:#48596c;font-size:12px;font-variant-numeric:tabular-nums}
 @media(max-width:620px){.source-filters{padding-inline:13px}.source-filters button{min-height:38px}}
+.commit{margin-top:16px}.commit .panel-title p{margin:4px 0 0}.commit-form{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr) auto;gap:12px;align-items:end;padding:0 18px 10px}.commit-form label{display:grid;gap:5px;font-weight:700;font-size:14px}.commit-form label span{font-weight:400}.commit-form input{padding:9px 10px;border:1px solid var(--line);border-radius:6px;width:100%;min-height:40px}#commitStatus{margin:0 18px 16px}
+@media(max-width:620px){.commit-form{grid-template-columns:1fr;padding-inline:13px}#commitStatus{margin-inline:13px}}
 </style>
 </head>
 <body>
@@ -56,6 +58,16 @@ dialog{border:1px solid var(--line);border-radius:10px;width:min(440px,calc(100%
 <section id="scoreView" class="panel" aria-label="My EM score" hidden>
 <div class="panel-title"><h2>My EM score</h2><label>Period <select id="period"><option value="week">This week</option><option value="last">Last week</option><option value="month">This month</option><option value="lastMonth">Last month</option></select></label></div>
 <p class="quiet" id="scoreStatus" role="status"></p><div id="scores" class="score-grid"></div>
+</section>
+<section id="commitView" class="panel commit" aria-label="My commitment" hidden>
+<div class="panel-title"><div><h2>My commitment</h2><p class="quiet" id="commitWeeks">Commit to the EM score you will reach next week.</p></div></div>
+<div id="commitTiles" class="score-grid"></div>
+<form id="commitForm" class="commit-form">
+<label for="commitTarget">Next Week's Commitment <span class="quiet">(−100 to 0, 0 = best)</span><input id="commitTarget" type="number" min="-100" max="0" step="0.01" inputmode="decimal" required></label>
+<label for="commitNote">Note <span class="quiet">(optional)</span><input id="commitNote" type="text" maxlength="300" placeholder="How will you reach it?"></label>
+<button class="action" id="commitSave">Save commitment</button>
+</form>
+<p class="quiet" id="commitStatus" role="status"></p>
 </section>
 </main>
 <dialog id="confirm" aria-labelledby="confirmTitle"><h2 id="confirmTitle">Mark task done?</h2><p id="taskToConfirm"></p><div class="dialog-actions"><form method="dialog"><button class="plain" autofocus>Cancel</button></form><button class="action" id="confirmDone">Mark done</button></div></dialog>
@@ -146,13 +158,36 @@ async function loadScore() {
     byId('scores').replaceChildren(...cards.map(([label,value])=>{const card=element('div','','tile');card.append(element('span',label),element('strong',value ?? 'N/A'));return card;}));
   } catch(error){if(ticket===scoreRequest && view==='score'){byId('scoreStatus').textContent='Scores could not be loaded.';failure(error,loadScore);}}
 }
+const fmtScore = v => v === null || v === undefined || v === '' || !isFinite(Number(v)) ? 'N/A' : Number(v).toFixed(2);
+const weekLabel = monday => { const end = new Date(monday + 'T00:00:00Z'); end.setUTCDate(end.getUTCDate() + 5); return date(monday) + ' – ' + date(end.toISOString().slice(0, 10)); };
+function showCommits(c) {
+  byId('commitWeeks').textContent = 'Commit to the EM score you will reach next week (' + weekLabel(c.weeks.next) + '). This week’s target is what was committed last week.';
+  const diff = c.last == null || c.week == null || !isFinite(Number(c.last)) || !isFinite(Number(c.week)) ? null : Number(c.week) - Number(c.last);
+  const tiles = [['Last Week', fmtScore(c.last)], ['This Week (so far)', fmtScore(c.week)], ['Difference', diff == null ? 'N/A' : (diff > 0 ? '+' : '') + diff.toFixed(2)], ["This Week's Target", c.target ? fmtScore(c.target.target) : '—']];
+  byId('commitTiles').replaceChildren(...tiles.map(([label, value]) => { const card = element('div', '', 'tile'); card.append(element('span', label), element('strong', value)); return card; }));
+  byId('commitTarget').value = c.next ? c.next.target : '';
+  byId('commitNote').value = c.next ? c.next.note : '';
+  const by = c.next && c.next.by && !/^Employee/.test(c.next.by) ? ' (set by HR / Director)' : '';
+  byId('commitStatus').textContent = c.next ? 'Committed for next week: ' + fmtScore(c.next.target) + by + '. You can change it until the week starts.' : 'You have not committed to next week yet.';
+}
+async function loadCommits() {
+  byId('commitStatus').textContent = 'Loading your commitment…';
+  try { showCommits(await request('commits')); } catch (error) { byId('commitStatus').textContent = 'Your commitment could not be loaded. ' + error.message; }
+}
+byId('commitForm').onsubmit = async event => {
+  event.preventDefault();
+  const button = byId('commitSave'); button.disabled = true; button.textContent = 'Saving…'; resetNotice();
+  try { showCommits(await request('commit', { target: byId('commitTarget').value, note: byId('commitNote').value })); byId('announcer').textContent = 'Commitment saved.'; }
+  catch (error) { failure(error); }
+  finally { button.disabled = false; button.textContent = 'Save commitment'; }
+};
 function switchView(next) {
   const isScore=next==='score';
   view=isScore?'score':'tasks'; resetNotice();
   document.body.dataset.module=isScore?'EM Score':'';
-  byId('tasksView').hidden=isScore; byId('scoreView').hidden=!isScore;
+  byId('tasksView').hidden=isScore; byId('scoreView').hidden=!isScore; byId('commitView').hidden=!isScore;
   byId('modules').querySelectorAll('button').forEach(button=>button.setAttribute('aria-pressed',button.dataset.view===next));
-  if(isScore) { loadScore(); return; }
+  if(isScore) { loadScore(); loadCommits(); return; }
   if(data) render(); else loadTasks();
 }
 byId('modules').querySelectorAll('button').forEach(button=>button.onclick=()=>switchView(button.dataset.view));
