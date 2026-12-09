@@ -47,7 +47,8 @@ function avatar(n, size) { let h = 0; for (const ch of String(n)) h = (h * 31 + 
 const empById = id => (S.data.employees || []).find(e => String(e.EmpID) === String(id));
 const empName = (id, fb) => (empById(id) || {}).Name || fb || id;
 const clName = (id, fb) => { const e = empById(id) || {}; return e.ChecklistName || e.Name || fb || id; };
-const FREQ = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', N: 'Monthly (weekday)', Q: 'Quarterly', Y: 'Yearly' };
+const FREQ = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', Q: 'Quarterly', H: 'Half-yearly', Y: 'Yearly' };
+const FREQ_OLD = { N: 'Monthly (weekday)' };   // no longer offered; older recurring tasks with it still show their name
 const WD = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 const IC = {
@@ -257,7 +258,7 @@ function tabsOf(mod) {
     del: [['del/add', 'Add New Task', 'taskadd'], ['del/follow', 'Follow Up', 'rev', fol.length, fol.some(x => x.planned < t)], ['del/pending', 'All Pending Tasks', 'clip', p.length], ['del/done', 'Completed', 'done'], ['del/dash', 'Dashboard', 'chart']],
     cl: [['cl/list', 'Checklist', 'list', clToday, false], ['cl/people', 'By Employee', 'users'], ['cl/add', 'Add Task', 'taskadd'], ['cl/history', 'History', 'done']],
     em: [['em/last', 'Last Week', 'chart'], ['em/week', 'This Week', 'cal'], ['em/month', 'This Month', 'cal'], ['em/lastMonth', 'Last Month', 'cal'], ['em/compare', 'Old vs New', 'repeat']],
-    set: [['set/employees', 'Employees', 'users', S.data.employees.filter(e => e.Active).length], ['set/holidays', 'Holidays', 'cal'], ['set/email', 'Emails', 'mail'], ['set/health', 'Data health', 'alert', healthIssues().reduce((n, x) => n + x.items.length, 0)], ['set/settings', 'Settings', 'gear']],
+    set: [['set/employees', 'Employees', 'users', S.data.employees.filter(e => e.Active).length], ['set/logins', 'Logins', 'user'], ['set/helpdesk', 'Help Desk', 'send'], ['set/holidays', 'Holidays', 'cal'], ['set/email', 'Emails', 'mail'], ['set/health', 'Data health', 'alert', healthIssues().reduce((n, x) => n + x.items.length, 0)], ['set/settings', 'Settings', 'gear']],
   }[mod];
 }
 function render() {
@@ -298,7 +299,7 @@ document.addEventListener('click', e => {
   }
   if (md) { const cur = S.route.split('/')[0]; if (md.dataset.mod === 'set' && cur !== 'set') S.prevMod = cur; S.route = S.last[md.dataset.mod]; store.set(TK + '_r', S.route); render(); window.scrollTo(0, 0); return; }
   const r = e.target.closest('[data-route]');
-  if (r) { S.route = r.dataset.route; store.set(TK + '_r', S.route); render(); window.scrollTo(0, 0); return; }
+  if (r) { if (S.route !== r.dataset.route) S.lg = S.hd = S.mailAcct = null; S.route = r.dataset.route; store.set(TK + '_r', S.route); render(); window.scrollTo(0, 0); return; }
   const a = e.target.closest('[data-act]');
   if (!a) return;
   const H = ACTIONS[a.dataset.act];
@@ -339,6 +340,8 @@ const ACTIONS = {
   schRestore: (id, btn) => quiet(busy(btn, async () => { await api('api_setScheduleActive', id, true); await refresh('Recurring task restored'); })),
   empRemove: id => empRemove(id),
   emEdit: id => openEmEdit(id),
+  proofs: (type, btn) => quiet(busy(btn, async () => openProofs(type, await api('api_proofList', type)))),
+  emDel: (id, btn) => quiet(busy(btn, () => openLeaving(id, 'delete'))),
   sendRem: (id, btn) => sendReminders(btn),
   clSendRem: (id, btn) => sendClReminders(btn),
   autoMail: (id, btn) => toggleAutoMail(btn),
@@ -369,6 +372,25 @@ function copyText(t) {
 /* ---------------- small builders ---------------- */
 const emptyState = (icon, title, text) => `<div class="empty"><div class="em-ic">${ic(icon)}</div><b>${title}</b>${text ? `<div>${text}</div>` : ''}</div>`;
 const proofLink = url => url ? `<a href="${esc(url)}" target="_blank" rel="noopener" class="tag acc">${ic('file', 'sm')} View</a>` : '<span class="faint">—</span>';
+const proofBtn = type => `<button class="btn o" data-act="proofs" data-id="${type}" title="Every attached proof, row by row, by person">${ic('file', 'sm')} Proofs</button>`;
+/* "Proofs" button (Delegation / Checklist): every attached proof, newest first — search + person filter, grouped by person */
+function openProofs(type, list) {
+  const people = [...new Map(list.map(r => [r.empId, r.name])).entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+  const ov = modal(mHead((type === 'cl' ? 'Checklist' : 'Delegation') + ' — attached proofs', list.length + ' task(s) with proof · newest first') + `<div class="mdl-b">
+    <div class="toolbar" style="padding:0 0 10px;display:flex;gap:8px;flex-wrap:wrap"><div style="flex:1;min-width:220px">${searchBox('pfQ', 'Search name, task or ID', '')}</div>
+      <select class="inp outl" id="pfWho" style="max-width:240px"><option value="">All people (${people.length})</option>${people.map(([id, n]) => `<option value="${esc(id)}">${esc(n)}</option>`).join('')}</select></div>
+    <div id="pfList" class="tbl-wrap" style="max-height:60vh;overflow:auto"></div></div><div class="mdl-f"><button class="btn c" data-act="close">Close</button></div>`, { wide: true });
+  const draw = () => {
+    const q = $('#pfQ', ov).value.trim().toLowerCase(), who = $('#pfWho', ov).value;
+    const rows = list.filter(r => (!who || r.empId === who) && (!q || [r.name, r.task, r.id, r.empId, r.remarks].join(' ').toLowerCase().includes(q)));
+    const by = new Map(); rows.forEach(r => { if (!by.has(r.empId)) by.set(r.empId, []); by.get(r.empId).push(r); });
+    $('#pfList', ov).innerHTML = rows.length ? `<table class="tbl"><thead><tr><th>#</th><th>Task ID</th><th>Task</th>${type === 'cl' ? '<th>Co.</th>' : ''}<th>Due</th><th>Done</th><th>Result</th><th>Proof</th></tr></thead><tbody>${
+      [...by.entries()].sort((a, b) => String(a[1][0].name).localeCompare(String(b[1][0].name))).map(([id, rs]) => `<tr class="loc"><td colspan="${type === 'cl' ? 8 : 7}">${esc(rs[0].name)} <span class="muted">· ${esc(id)} · ${rs.length} proof(s)</span></td></tr>` +
+        rs.map((r, i) => `<tr><td class="num">${i + 1}</td><td class="num">${esc(r.id)}</td><td>${esc(r.task)}${r.remarks ? `<div class="sub">${esc(r.remarks)}</div>` : ''}</td>${type === 'cl' ? `<td>${esc(r.co)}</td>` : ''}<td class="num">${dmy(r.due)}</td><td class="num" style="white-space:nowrap">${fmtDT(r.done)}</td><td>${r.onTime === 'Yes' ? '<span class="st green">On time</span>' : r.onTime === 'No' ? '<span class="st amber">Late</span>' : '<span class="muted">—</span>'}</td><td>${proofLink(r.proof)}</td></tr>`).join('')).join('')
+    }</tbody></table>` : emptyState('file', 'No proof found', list.length ? 'Try another search or person.' : 'No task has a proof attached yet.');
+  };
+  $('#pfQ', ov).addEventListener('input', draw); $('#pfWho', ov).addEventListener('change', draw); draw();
+}
 const searchBox = (id, ph, val, icon) => `<div class="inp-ic">${ic(icon || 'search')}<input class="inp outl" id="${id}" placeholder="${ph}" value="${esc(val)}"></div>`;
 function bindInput(id, key, draw) { const el = $('#' + id); if (el && !el.value && S.f[key]) el.value = S.f[key]; if (el) el.addEventListener('input', () => { S.f[key] = el.value; draw(); }); }
 function bindSelect(id, key, draw) { const el = $('#' + id); if (el) { el.value = S.f[key] || ''; el.addEventListener('change', () => { S.f[key] = el.value; draw(); }); } }
@@ -621,7 +643,7 @@ async function clDelete(ids) {
 }
 function openClEditModal(id) {
   const c = S.data.checklist.find(x => x.id === id), today = TODAY(), done = c.status === 'Completed';
-  const ov = modal(mHead('Edit checklist item', `${esc(rosterName(c.name) || clName(c.empId, c.name))} · ${esc(FREQ[c.freq] || c.freq || '')} · this change applies to this date`) + `
+  const ov = modal(mHead('Edit checklist item', `${esc(rosterName(c.name) || clName(c.empId, c.name))} · ${esc(FREQ[c.freq] || FREQ_OLD[c.freq] || c.freq || '')} · this change applies to this date`) + `
     <form class="mdl-b form" autocomplete="off" onsubmit="return false">
       <div class="field">${comboHtml('ceEmp', c.empId)}</div>
       <div class="row2"><div class="field"><label>Due date *</label><input type="date" class="inp" id="ceDue" value="${c.due}"></div>
@@ -653,13 +675,35 @@ function openClEditModal(id) {
     closeModal(); await refresh('Checklist item updated');
   })));
 }
-async function empRemove(id) {
-  const e = empById(id);
-  const pend = S.data.delegation.filter(t => t.empId === id && t.status === 'Pending').length;
-  const sch = S.data.schedules.filter(s => s.empId === id && s.active).length;
-  if (!(await confirmBox('Remove ' + e.Name + '?', `<div>${esc(e.Name)} is set to <b>inactive</b>: no new tasks, no emails, and their recurring checklist stops creating new dates. History and scores stay (nothing is erased); you can activate them again with Edit.</div>
-    ${pend || sch ? `<div class="cthint warn" style="margin-top:12px"><div><b>Still open:</b> ${pend} pending delegation task(s) · ${sch} running recurring task(s). Give them to someone else first (Edit), or they stay pending.</div></div>` : ''}`, 'Remove', true))) return;
-  quiet(api('api_saveEmployee', { _existing: true, EmpID: id, Name: e.Name, Email: e.Email, Phone: e.Phone, Department: e.Department, Location: e.Location, DelegationName: e.DelegationName || e.Name, ChecklistName: e.ChecklistName, Active: false }).then(() => refresh(e.Name + ' removed (inactive)')).catch(er => toast(er.message, 'err')));
+async function empRemove(id) { return openLeaving(id, 'remove'); }
+
+/* Someone leaves: Employees → Remove (inactive) or EM dashboard → Delete (for good).
+   Every open task (pending Delegation, pending checklist, recurring checklist) must go to someone else first. */
+async function openLeaving(id, mode) {
+  const e = empById(id) || {};
+  const row = Object.values(S.em || {}).map(r => r && r.rows && r.rows.find(x => x.empId === id)).find(Boolean) || {};
+  const name = e.Name || row.name || id, del = mode === 'delete';
+  const w = await api('api_openWork', id);
+  const open = w.del + w.cl + w.sch;
+  const people = (S.data.employees || []).filter(x => x.Active !== false && String(x.EmpID) !== String(id)).sort((a, b) => String(a.Name).localeCompare(String(b.Name)));
+  const ov = modal(mHead((del ? 'Delete ' : 'Remove ') + esc(name) + (del ? ' permanently' : ''), esc(id)) + `<div class="mdl-b form">
+    <div>${del ? `<b>${esc(name)}</b> is removed from the EM Score, Employees and every list <b>for good</b>.` : `<b>${esc(name)}</b> is set to <b>inactive</b>: no new tasks, no emails. You can activate them again with Edit.`} Their <b>completed</b> tasks stay as history with their name.</div>
+    ${open ? `<div class="cthint warn" style="margin-top:12px"><div><b>Open tasks that will be transferred:</b> ${w.del} pending Delegation task(s) · ${w.cl} pending checklist item(s) · ${w.sch} recurring checklist task(s)${w.sch !== w.schActive ? ` (${w.sch - w.schActive} paused)` : ''}.</div></div>
+      <div class="field" style="margin-top:12px"><label>Transfer all open tasks to *</label><select class="inp" id="lvTo" autofocus><option value="">— choose who takes over —</option>${people.map(p => `<option value="${esc(p.EmpID)}">${esc(p.Name)} · ${esc(p.EmpID)}${p.Location ? ' · ' + esc(EM_LOC_LABEL[p.Location] || p.Location) : ''}</option>`).join('')}</select>
+        <div class="help">They keep the same due dates. Overdue ones count in the new person's EM Score from now on.</div></div>`
+    : '<div class="muted" style="margin-top:10px">No open tasks — nothing to transfer.</div>'}
+    <div class="field" style="margin-top:12px"><label>Reason ${del ? '*' : '<span class="muted" style="font-weight:400">(optional)</span>'}</label><input class="inp" id="lvWhy" placeholder="e.g. left the company on 30 Nov"></div></div>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn o red" id="lvGo">${ic('trash', 'sm')} ${open ? 'Transfer tasks and ' : ''}${del ? 'delete' : 'remove'}</button></div>`);
+  $('#lvGo', ov).addEventListener('click', ev => {
+    const toId = open ? $('#lvTo', ov).value : '', reason = $('#lvWhy', ov).value.trim();
+    if (open && !toId) { toast('Choose who takes over the open tasks.', 'err'); return $('#lvTo', ov).focus(); }
+    if (del && reason.length < 3) { toast('Please write a reason.', 'err'); return $('#lvWhy', ov).focus(); }
+    quiet(busy(ev.currentTarget, async () => {
+      const r = await api('api_employeeLeaving', { empId: id, mode, toId, reason });
+      closeModal();
+      await refresh(r.name + (del ? ' deleted' : ' removed (inactive)') + (r.moved ? ` · ${r.moved.del + r.moved.cl + r.moved.sch} task(s) now with ${r.moved.to}` : ''));
+    }));
+  });
 }
 
 function openEditModal(id) {
@@ -890,7 +934,7 @@ VIEWS['del/pending'] = el => delListView(el, 'd', 'All Pending Tasks', '', () =>
 VIEWS['del/follow'] = el => delListView(el, 'f', 'Follow Up Tasks', 'Overdue and due in the next 2 days', () => D.pending().filter(t => dnum(t.planned) - dnum(TODAY()) <= 2), true);
 
 VIEWS['del/done'] = el => {
-  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>Completed Tasks</h2><div class="sub">Completion date, on-time result and proof (last 120 days)</div></div><div class="acts">${segHtml('cOn', S.f.cOn, [['all', 'All'], ['on', 'On time'], ['late', 'Late'], ['proof', 'With proof'], ['deleted', 'Deleted']])}${prBtn('data-act="prDone"')}</div></div>
+  el.innerHTML = `<div class="card"><div class="card-h"><div><h2>Completed Tasks</h2><div class="sub">Completion date, on-time result and proof (last 120 days)</div></div><div class="acts">${segHtml('cOn', S.f.cOn, [['all', 'All'], ['on', 'On time'], ['late', 'Late'], ['proof', 'With proof'], ['deleted', 'Deleted']])}${proofBtn('del')}${prBtn('data-act="prDone"')}</div></div>
     <div class="toolbar"><div class="full">${searchBox('cQ', 'Search by name or task', S.f.cQ)}</div></div><div id="cl"></div></div>`;
   const draw = () => {
     const delMode = S.f.cOn === 'deleted';
@@ -926,7 +970,7 @@ VIEWS['del/dash'] = el => {
   pend.forEach(t => { load[t.empId] = load[t.empId] || { name: t.name, n: 0, o: 0 }; load[t.empId].n++; if (t.planned < today) load[t.empId].o++; });
   const loads = Object.values(load).sort((a, b) => b.o - a.o || b.n - a.n).slice(0, 12);
   const maxN = Math.max(1, ...loads.map(l => l.n));
-  el.innerHTML = `
+  el.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:10px">${proofBtn('del')}</div>
   <div class="kpis">
     <div class="kpi" data-route="del/pending"><div class="l">Pending</div><div class="v num">${pend.length}</div><div class="s">open tasks</div></div>
     <div class="kpi" data-route="del/follow" style="border-top-color:var(--red)"><div class="l">Overdue</div><div class="v num" style="${over.length ? 'color:var(--red)' : ''}">${over.length}</div><div class="s">past planned date</div></div>
@@ -981,7 +1025,7 @@ VIEWS['cl/list'] = el => {
   const F = lkFilters('cl');
   el.innerHTML = `<div class="card checklist-card">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><div class="lk-title">${company} Checklist</div>
-      <div class="acts">${prBtn('data-act="prCl"')}<button class="btn c" data-act="clSendRem" title="ONE email per person with all their pending tasks in the current filter — tick who gets it">${ic('send', 'sm')} Send Reminders <span class="num" id="clRemN"></span></button></div></div>
+      <div class="acts">${proofBtn('cl')}${prBtn('data-act="prCl"')}<button class="btn c" data-act="clSendRem" title="ONE email per person with all their pending tasks in the current filter — tick who gets it">${ic('send', 'sm')} Send Reminders <span class="num" id="clRemN"></span></button></div></div>
     ${F.html(true)}
     <div class="subbar checklist-tools">${segHtml('clStat', S.f.clStat, [['pending', 'Pending'], ['done', 'Done'], ['all', 'All']])}
       <div class="inp-ic" style="min-width:240px;flex:1;max-width:380px">${ic('search')}<input class="inp outl" id="clQ" placeholder="Search task" value="${esc(S.f.clQ)}"></div></div>
@@ -1037,10 +1081,10 @@ function scheduleForm(s) {
     <div class="row2"><div class="field">${comboHtml('schEmp', s.empId)}</div>
       <div class="field"><input class="inp" id="schDept" placeholder="Department" value="${esc(s.dept || (empById(s.empId) || {}).Department || '')}"></div></div>
     <div class="field"><textarea class="inp" id="schTask" style="min-height:90px" placeholder="Describe the task (e.g. Data entry of purchase bills in ERP)">${esc(s.task)}</textarea></div>
-    <div class="field"><label>Frequency *</label>${segHtml('schFreq', s.freq, Object.entries(FREQ))}</div>
+    <div class="field"><label>Frequency *</label>${segHtml('schFreq', s.freq, Object.entries(FREQ).concat(FREQ_OLD[s.freq] ? [[s.freq, FREQ_OLD[s.freq]]] : []))}</div>
     <div class="field" id="schWdBox"><label>On which day? *</label><div class="wd" id="schWd">${[1, 2, 3, 4, 5, 6, 7].map(d => `<button type="button" data-d="${d}" class="${(s.weekdays || []).includes(d) ? 'on' : ''}">${WD[d]}</button>`).join('')}</div><div class="help">A weekly off or holiday moves to the previous working day, same as the old system — Office: Sunday → Saturday · Factory (off on Friday): Friday → Thursday.</div></div>
     <div class="field" id="schNthBox"><label>Which week of the month? *</label><select class="inp" id="schNth" style="max-width:260px">${[[1, '1st'], [2, '2nd'], [3, '3rd'], [4, '4th'], [5, 'Last']].map(([v, l]) => `<option value="${v}" ${+nth === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-    <div class="field" id="schMdBox"><label>Day of month *</label><select class="inp" id="schMd" style="max-width:260px">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('')}<option value="L">Last day</option></select></div>
+    <div class="field" id="schMdBox"><label>Date of month *</label><select class="inp" id="schMd" style="max-width:260px">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('')}<option value="L">Last day</option></select></div>
     <div class="row2"><div class="field"><label>Start date *</label><input type="date" class="inp" id="schStart" value="${esc(s.start || today)}"></div>
       <div class="field"><label>End date (optional)</label><input type="date" class="inp" id="schEnd" value="${esc(s.end || '')}"></div></div>
     <div class="preview" id="schPrev"><span class="muted">Next dates will appear here…</span></div>`;
@@ -1051,7 +1095,7 @@ function bindScheduleForm(s) {
   const vis = () => {
     $('#schWdBox').classList.toggle('hide', !['W', 'F', 'N'].includes(freq));
     $('#schNthBox').classList.toggle('hide', freq !== 'N');
-    $('#schMdBox').classList.toggle('hide', !['M', 'Q', 'Y'].includes(freq));
+    $('#schMdBox').classList.toggle('hide', !['M', 'Q', 'H', 'Y'].includes(freq));
     if (freq === 'N') { const on = $$('#schWd button.on'); on.slice(1).forEach(b => b.classList.remove('on')); }
   };
   let tm = null;
@@ -1099,7 +1143,7 @@ VIEWS['cl/schedules'] = el => {
     <div class="lk-title">Recurring Tasks</div>
     ${checkN ? `<div class="note">${ic('alert', 'sm')}<span>${checkN} task(s) are marked <b>Please check</b> — their old frequency code was unusual. Open them with Edit and confirm the day.</span></div>` : ''}
     ${F.html(false)}
-    <div class="subbar checklist-tools"><select class="inp outl" id="schFreqF" style="max-width:240px"><option value="">All frequencies</option>${Object.entries(FREQ).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>${segHtml('schShow', S.f.schShow || 'live', [['live', 'Running'], ['deleted', 'Deleted']])}<button class="btn c" data-route="cl/add">${ic('plus', 'sm')} Add Task</button></div>
+    <div class="subbar checklist-tools"><select class="inp outl" id="schFreqF" style="max-width:240px"><option value="">All frequencies</option>${Object.entries(Object.assign({}, FREQ, FREQ_OLD)).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>${segHtml('schShow', S.f.schShow || 'live', [['live', 'Running'], ['deleted', 'Deleted']])}<button class="btn c" data-route="cl/add">${ic('plus', 'sm')} Add Task</button></div>
     <div id="scht"></div></div>`;
   const draw = () => {
     const delMode = S.f.schShow === 'deleted';
@@ -1218,7 +1262,14 @@ function cpPeople() {
     if (c.status === 'Pending') { if (c.due < today) p.overdue++; else if (c.due === today) p.today++; else p.pending++; }
     else if (c.due >= from && c.due < today) { if (c.status === 'Completed') p.done30++; else if (c.status === 'Not Done') p.missed30++; }
   });
-  return [...m.values()].filter(p => p.tasks || p.paused || p.overdue || p.today || p.pending);
+  // everyone of this checklist (active, Location of this company) is listed — also with no task yet, so one can be added
+  const roster = S.data.checklistRoster.companies[company] || {};
+  (S.data.employees || []).forEach(e => {
+    if (e.Active === false || /^alco/i.test(e.Location || '') !== (company === 'Alco')) return;
+    if (!roster[rosterName(e.ChecklistName || e.Name)]) return;
+    get(String(e.EmpID), e.ChecklistName || e.Name).listed = true;
+  });
+  return [...m.values()].filter(p => p.listed || p.tasks || p.paused || p.overdue || p.today || p.pending);
 }
 VIEWS['cl/people'] = el => {
   if (S.f.clPerson && !cpPeople().some(p => p.id === S.f.clPerson)) S.f.clPerson = '';
@@ -1265,9 +1316,10 @@ function cpPerson(el, empId) {
     <h3 class="cp-h">Recurring tasks <span class="muted" style="font-weight:400">— each one is a "kind" of task; deleting it removes it on every date</span></h3>
     <div class="subbar checklist-tools">${segHtml('cpShow', S.f.cpShow, [['live', 'Running'], ['deleted', 'Deleted']])}</div>
     <div class="bulkbar" id="cpBulk"></div><div id="cpS"></div>
+    <div hidden><!-- the "Dates" history list is not shown (9 Dec 2026); it still feeds Print -->
     <h3 class="cp-h" id="cpDates">Dates</h3>
     <div class="subbar checklist-tools">${segHtml('cpStat', S.f.cpStat, [['pending', 'Pending'], ['done', 'Done'], ['missed', 'Not done'], ['deleted', 'Deleted'], ['all', 'All']])}<span id="cpSchF"></span></div>
-    <div class="bulkbar" id="cpDBulk"></div><div id="cpD"></div></div>`;
+    <div class="bulkbar" id="cpDBulk"></div><div id="cpD"></div></div></div>`;
   const drawS = () => {
     const del = S.f.cpShow === 'deleted';
     const list = (del ? schAll.filter(s => s.deleted) : live).sort((a, b) => a.task.localeCompare(b.task));
@@ -1281,7 +1333,7 @@ function cpPerson(el, empId) {
       <td data-l="Repeats">${esc(s.desc)}${s.end ? `<div class="sub">until ${dmy(s.end)}</div>` : ''}</td>
       <td data-l="Next due" class="num" style="white-space:nowrap">${del ? '—' : s.active ? (s.next ? dmy(s.next) : '—') : '<span class="st gray">Paused</span>'}</td>
       <td data-l="Done so far" class="num">${b.total ? `${b.done} / ${b.total}${b.missed ? ` <span style="color:var(--red)">(${b.missed} missed)</span>` : ''}` : '—'}</td>
-      <td>${del ? `<button class="btn o sm" data-act="schRestore" data-id="${s.id}">${ic('undo', 'sm')} Restore</button>` : `<div class="acts"><button class="btn ghost sm" data-cpsch="${s.id}" title="Show the dates of this task">Dates</button><button class="btn o sm" data-act="schEdit" data-id="${s.id}">${ic('edit', 'sm')} Edit</button><button class="icon-btn" data-act="schToggle" data-id="${s.id}" title="${s.active ? 'Pause' : 'Resume'}">${ic(s.active ? 'pause' : 'play', 'sm')}</button><button class="icon-btn" data-act="schDelete" data-id="${s.id}" title="Delete on all dates">${ic('trash', 'sm')}</button></div>`}</td></tr>`; }).join('')}</tbody></table></div>`
+      <td>${del ? `<button class="btn o sm" data-act="schRestore" data-id="${s.id}">${ic('undo', 'sm')} Restore</button>` : `<div class="acts"><button class="btn o sm" data-act="schEdit" data-id="${s.id}">${ic('edit', 'sm')} Edit</button><button class="icon-btn" data-act="schToggle" data-id="${s.id}" title="${s.active ? 'Pause' : 'Resume'}">${ic(s.active ? 'pause' : 'play', 'sm')}</button><button class="icon-btn" data-act="schDelete" data-id="${s.id}" title="Delete on all dates">${ic('trash', 'sm')}</button></div>`}</td></tr>`; }).join('')}</tbody></table></div>`
       : emptyState('repeat', del ? 'No deleted tasks' : 'No recurring tasks', del ? '' : 'Add one with “Add task”.');
   };
   const drawD = () => {
@@ -1330,6 +1382,7 @@ function cpPerson(el, empId) {
     else if (x.id === 'cpDAll') { $$('#cpD [data-cpd]').forEach(b => { if (x.checked) S.clSel.add(b.dataset.cpd); else S.clSel.delete(b.dataset.cpd); }); drawD(); }
     else if (x.dataset.cpd) { if (x.checked) S.clSel.add(x.dataset.cpd); else S.clSel.delete(x.dataset.cpd); drawD(); }
   });
+  S.f.cpSch = ''; S.f.cpStat = 'pending';   // the hidden Dates list (used by Print) = all pending dates
   drawS(); drawD();
 }
 
@@ -1461,7 +1514,7 @@ function emView(key) {
           const cell = (v, l) => v === '' ? '<td class="s e"></td>' : `<td class="s" data-l="${l}">${scChip(v)}</td>`;
           return `<tr data-act="emRow" data-id="${esc(key + '|' + x.empId)}"><td data-l="EmpID" class="num">${esc(x.empId)}</td><td data-l="Name"><span class="em-nm"><b style="font-weight:500">${esc(x.name)}</b>${empById(x.empId) ? `<button class="icon-btn em-nm-edit" data-act="emPerson" data-id="${esc(x.empId)}" title="Edit name &amp; details (changes it everywhere)">${ic('edit', 'sm')}</button>` : ''}</span>${x.inMaster ? '' : '<div class="sub">not in Master doer</div>'}${x.adj && x.adj.length ? `<div class="sub"><span class="tag violet" title="Manually corrected">corrected ×${x.adj.length}</span></div>` : ''}</td><td data-l="Location">${esc(group(x))}</td>
             <td data-l="Final Score">${scChip(x.final, true)}</td><td data-l="Checklist">${scChip(x.clScore)}</td><td data-l="FMS">${scChip(x.fmsScore)}</td><td data-l="Delegation 20%">${scChip(x.delAvg)}</td><td data-l="Assigned" class="num">${x.assigned || '—'}</td><td data-l="On time" class="num">${x.assigned ? x.onTime : '—'}</td><td data-l="Delayed" class="num">${x.assigned ? x.delayed : '—'}</td><td data-l="Pending" class="num">${x.assigned ? x.pending : '—'}</td><td data-l="Status">${emIconHtml(x.icon)}</td>
-            ${EM_SYSK.map(k => emSysPair(x, k).map((v, i) => cell(v, EM_SYS_SHORT[k] + (i ? ' WOT' : ' WC'))).join('')).join('')}<td><button class="icon-btn" data-act="emEdit" data-id="${esc(key + '|' + x.empId)}" title="Edit counts (with reason)">${ic('edit', 'sm')}</button></td></tr>`; }).join('') : `<tr><td colspan="${13 + EM_SYSK.length * 2}">No employees match this view.</td></tr>`)).join('')}</tbody></table></div>`
+            ${EM_SYSK.map(k => emSysPair(x, k).map((v, i) => cell(v, EM_SYS_SHORT[k] + (i ? ' WOT' : ' WC'))).join('')).join('')}<td><div class="acts"><button class="icon-btn" data-act="emEdit" data-id="${esc(key + '|' + x.empId)}" title="Edit counts (with reason)">${ic('edit', 'sm')}</button><button class="icon-btn" data-act="emDel" data-id="${esc(x.empId)}" title="Delete this old employee permanently">${ic('trash', 'sm')}</button></div></td></tr>`; }).join('') : `<tr><td colspan="${13 + EM_SYSK.length * 2}">No employees match this view.</td></tr>`)).join('')}</tbody></table></div>`
           : emptyState('chart', 'Nobody to show', S.f.emOnly !== 'all' ? 'No one had a task due in this period yet. Choose "All employees" to see everyone.' : 'Try another search.')}
         <div class="foot em-legend"><span class="sc g">0 to −10</span><span class="sc y">to −25</span><span class="sc o">to −50</span><span class="sc r">below −50</span><span class="sc n">N/A</span> · WC = Work Completion · WOT = Work Done On Time · N/A = no task due in this period · blank = the system does not apply · tasks due today count only once they are done</div>
       </div>`;
@@ -1652,7 +1705,6 @@ function emCommitView(el, modeBar, bindMode) {
       const d = Math.round((x.week - x.last) * 100) / 100;
       return d === 0 ? '<span class="muted">same</span>' : `<b style="color:var(--${d > 0 ? 'green' : 'red'})">${d > 0 ? '▲ +' : '▼ '}${d.toFixed(2)}</b>`;
     };
-    const target = x => !x.now ? '<span class="muted">—</span>' : `${scChip(x.now.target)} ${emNum(x.week) ? (x.week >= x.now.target ? '<span class="st green">on track</span>' : '<span class="st amber">below</span>') : ''}`;
     const nextCell = x => x.next
       ? `<button class="btn ghost sm em-cm" data-act="emCommit" data-id="${esc(x.empId)}" title="${esc(x.next.note || 'Change the commitment')}">${scChip(x.next.target)} ${ic('edit', 'sm')}</button>${x.next.note ? `<div class="sub" style="white-space:normal;max-width:220px">${esc(x.next.note)}</div>` : ''}`
       : `<button class="btn o sm" data-act="emCommit" data-id="${esc(x.empId)}">Commit</button>`;
@@ -1660,11 +1712,11 @@ function emCommitView(el, modeBar, bindMode) {
       <div class="card score-board">
         <div class="score-heading"><div><h2>Scores &amp; commitments <span>EM Score</span></h2><small>Last week ${emWeekLabel(W.last)} · This week ${emWeekLabel(W.week)} (so far) · Commitment for next week ${emWeekLabel(W.next)}</small></div>
         <div class="score-metrics"><span>Committed for next week <b>${committed}</b> of ${scoredAll}</span></div></div>
-        <div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span>Every person sees how they did <b>last week</b> and how <b>this week</b> is going, then commits to the score they will reach <b>next week</b> (−100 to 0, 0 = best). This week's target = what was committed last week. HR / Director set it now; each employee will set their own once employee logins are open.</span></div>
+        <div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span>Every person sees how they did <b>last week</b> and how <b>this week</b> is going, then commits to the score they will reach <b>next week</b> (−100 to 0, 0 = best). Employees can also set their own commitment from their login (My workspace → EM Score).</span></div>
         <div class="toolbar em-filters" style="grid-template-columns:1fr auto">${searchBox('ctQ', 'Search name, ID or location', S.f.ctQ, 'user')}${segHtml('ctOnly', S.f.ctOnly, [['scored', 'With tasks'], ['all', 'All employees']])}</div>
-        ${groups.size ? `<div class="tbl-wrap"><table class="tbl em"><thead><tr><th>EmpID</th><th>Name</th><th>Location</th><th>Last week</th><th>This week<div class="sub">so far</div></th><th>Change</th><th>This week's target</th><th>Next week commitment</th></tr></thead><tbody>${Array.from(groups, ([g, list]) => `<tr class="loc"><td colspan="8">${esc(g)}</td></tr>` + list.map(x => `
+        ${groups.size ? `<div class="tbl-wrap"><table class="tbl em"><thead><tr><th>EmpID</th><th>Name</th><th>Location</th><th>Last Week</th><th>This Week<div class="sub">so far</div></th><th>Difference<div class="sub">this week vs last</div></th><th>Next Week's Commitment</th></tr></thead><tbody>${Array.from(groups, ([g, list]) => `<tr class="loc"><td colspan="7">${esc(g)}</td></tr>` + list.map(x => `
           <tr><td data-l="EmpID" class="num">${esc(x.empId)}</td><td data-l="Name"><b style="font-weight:500">${esc(x.name)}</b></td><td data-l="Location">${esc(emGroup(x))}</td>
-            <td data-l="Last week">${scChip(x.last, true)}</td><td data-l="This week">${scChip(x.week, true)}</td><td data-l="Change" class="num">${diff(x)}</td><td data-l="This week's target">${target(x)}</td><td data-l="Next week">${nextCell(x)}</td></tr>`).join('')).join('')}</tbody></table></div>`
+            <td data-l="Last Week">${scChip(x.last, true)}</td><td data-l="This Week">${scChip(x.week, true)}</td><td data-l="Difference" class="num">${diff(x)}</td><td data-l="Next Week's Commitment">${nextCell(x)}</td></tr>`).join('')).join('')}</tbody></table></div>`
           : emptyState('chart', 'Nobody to show', 'Try another search, or choose "All employees".')}
         <div class="foot em-legend">Change = this week so far − last week (▲ better) · on track = this week's score so far is at or above the target · this week is live: tasks due today count once they are done</div>
       </div>`;
@@ -1689,7 +1741,7 @@ function openEmCommit(empId) {
   const t = S.em.week && S.em.week.rows.find(y => y.empId === empId), cur = emCommitOf(empId, W.next), now = emCommitOf(empId, W.week);
   const ov = modal(mHead(esc(x.name) + ' — next week commitment', `${esc(x.empId)} · ${esc(emGroup(x))} · week of ${emWeekLabel(W.next)}`) + `
     <div class="mdl-b form">
-      <div class="em-kv"><div><div class="l">Last week</div>${scChip(x.final, true)}</div><div><div class="l">This week so far</div>${scChip(t ? t.final : '', true)}</div><div><div class="l">This week's target</div>${now ? scChip(now.target, true) : '<span class="muted">none</span>'}</div></div>
+      <div class="em-kv"><div><div class="l">Last week</div>${scChip(x.final, true)}</div><div><div class="l">This week so far</div>${scChip(t ? t.final : '', true)}</div></div>
       <div class="row2"><div class="field"><label>Committed EM Score for next week *</label><input class="inp" id="ctTarget" type="number" min="-100" max="0" step="0.01" value="${cur ? cur.target : ''}" placeholder="e.g. -15" autofocus><div class="help">−100 to 0 · 0 = best${emNum(x.final) ? ' · last week was ' + scFmt(x.final) : ''}</div></div>
         <div class="field"><label>How (optional)</label><input class="inp" id="ctNote" maxlength="300" value="${esc(cur ? cur.note : '')}" placeholder="e.g. finish checklist by 6 pm daily"></div></div>
       ${cur ? `<div class="muted" style="font-size:12.5px">Committed ${esc(cur.at)}</div>` : ''}
@@ -1866,9 +1918,174 @@ function openEmployeeModal(id, fromEm) {
     <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="eSave">Save</button></div>`, { wide: true });
   $('#eSave', ov).addEventListener('click', ev => quiet(busy(ev.currentTarget, async () => {
     const name = $('#eName').value.trim(), renamed = !!id && name !== e.Name;
+    const leaving = !!id && e.Active !== false && !$('#eActive').checked;   // switched off → other edits are saved, then "Remove" asks who takes the tasks
+    if (leaving) $('#eActive').checked = true;
     await api('api_saveEmployee', { _existing: !!id, EmpID: id || '', Name: name, Email: $('#eEmail').value, Phone: $('#ePhone').value, Department: $('#eDept').value, Location: $('#eLoc').value, DelegationName: id && !renamed ? (e.DelegationName || name) : name, ChecklistName: $('#eCl').value, Active: $('#eActive').checked });
     closeModal(); await refresh(!id ? 'Employee added' : renamed ? 'Saved — ' + name + ' is now used everywhere' : 'Saved');
+    if (leaving) await openLeaving(id, 'remove');
   })));
+}
+
+/* ---------------- Logins: employee sign-in accounts (server) ---------------- */
+const isoTime = iso => { if (!iso) return '—'; const d = new Date(new Date(iso).getTime() + 330 * 60000).toISOString(); return dmy(d.slice(0, 10)) + ' ' + d.slice(11, 16); };
+const msDate = ms => dmy(new Date(Number(ms) + 330 * 60000).toISOString().slice(0, 10));
+const lgChip = (color, label, detail) => `<span class="st ${color}">${esc(label)}</span>${detail ? `<div class="sub">${esc(detail)}</div>` : ''}`;
+function loginState(r) {
+  const i = r.invite;
+  if (r.sameAs) return lgChip('gray', 'Same person as ' + r.sameAsName, 'uses the login of ' + r.sameAs + ' · their tasks show there');
+  if (r.account === 'on') return lgChip('green', 'Has login', r.lastLogin ? 'last sign-in ' + isoTime(r.lastLogin) : 'not signed in yet');
+  if (r.account === 'off') return '<span class="st gray">Switched off</span>';
+  if (i && i.valid && i.error) return lgChip('red', 'Email failed', i.error);
+  if (i && i.valid && i.sent) return lgChip('amber', 'Link sent', isoTime(i.sent) + ' · works till ' + msDate(i.expires));
+  if (i && i.valid) return lgChip('amber', 'Link made', 'copied ' + isoTime(i.created) + ' · works till ' + msDate(i.expires));
+  if (i && !i.used) return lgChip('red', 'Link expired', 'send a new one');
+  return '<span class="st gray">No login</span>';
+}
+VIEWS['set/logins'] = el => {
+  if (!S.lg) {
+    el.innerHTML = '<div class="card"><div class="boot" style="min-height:200px"><div class="spinner"></div><div>Loading logins…</div></div></div>';
+    api('api_logins').then(r => { S.lg = r; if (S.route === 'set/logins') VIEWS['set/logins'](el); }).catch(e => { el.innerHTML = `<div class="card"><div class="boot" style="min-height:200px"><div>${esc(e.message)}</div></div></div>`; });
+    return;
+  }
+  const L = S.lg, rows = L.rows.filter(r => r.active), job = L.job, people = rows.filter(r => !r.sameAs);
+  const n = k => people.filter(r => k(r)).length;
+  const hasLogin = n(r => r.account === 'on'), waiting = n(r => r.account === 'none' && r.invite && r.invite.valid), none = n(r => r.account === 'none' && !(r.invite && r.invite.valid));
+  S.f.lgK = S.f.lgK || 'all';
+  const canAll = L.mail && L.targets > 0 && !(job && job.running);
+  el.innerHTML = `${!L.mail ? `<div class="note">${ic('alert', 'sm')}<span><b>Email is not set up yet</b>, so links cannot be emailed. Set it up in <a data-route="set/email" style="cursor:pointer;text-decoration:underline">Emails → Email account</a>. Until then you can use <b>Copy link</b> and send it on WhatsApp.</span></div>` : ''}
+    ${L.testMode ? `<div class="note info">${ic('alert', 'sm')}<span><b>Test mode is on</b> — but login-link emails still go to the employees themselves. All other emails (reminders, new tasks) stay in test mode.</span></div>` : ''}
+    <div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+      <div class="kpi"><div class="l">Have a login</div><div class="v num">${hasLogin}</div><div class="s">of ${people.length} active people</div></div>
+      <div class="kpi"><div class="l">Link sent, not used yet</div><div class="v num">${waiting}</div><div class="s">a link works once, for ${L.linkDays} days</div></div>
+      <div class="kpi"><div class="l">No login yet</div><div class="v num">${none}</div><div class="s">${n(r => r.account === 'none' && !r.emailOk)} without a valid email</div></div></div>
+    <div class="card"><div class="card-h"><div><h2>Employee logins</h2><div class="sub">Each person gets an email with a personal link, chooses a password and sees only their own tasks and score.</div></div>
+      <div class="btns"><button class="btn c" id="lgAll" ${canAll ? '' : 'disabled'}>${ic('send', 'sm')} Email login links to ${L.targets} ${L.targets === 1 ? 'person' : 'people'}</button></div></div>
+      ${job ? `<div class="card-b" style="padding-top:0"><div class="note ${job.running ? 'info' : job.failed.length ? '' : 'info'}" style="margin:0">${ic(job.running ? 'clock' : 'mail', 'sm')}<span>${job.running ? `<b>Sending login links… ${job.done} of ${job.total}</b> — you can leave this page; it carries on.` : `<b>Last run: ${job.sent} of ${job.total} emailed</b> (${isoTime(job.finished)}).`}${job.stopped ? ' Stopped: ' + esc(job.stopped) : ''}${job.failed.length ? '<br>Not sent: ' + job.failed.slice(0, 8).map(f => esc(f.name) + ' — ' + esc(f.error)).join(' · ') + (job.failed.length > 8 ? ' …' : '') : ''}</span></div></div>` : ''}
+      <div class="toolbar"><div>${searchBox('lgQ', 'Search name, username, email or department', S.f.lgQ)}</div>${segHtml('lgK', S.f.lgK, [['all', 'All'], ['none', 'No login'], ['sent', 'Link sent'], ['on', 'Has login']])}</div><div id="lgT"></div></div>`;
+  const draw = () => {
+    const k = S.f.lgK;
+    const list = rows.filter(r => has([r.name, r.username, r.email, r.dept, r.empId].join(' '), S.f.lgQ))
+      .filter(r => k === 'all' || (r.sameAs ? false : k === 'on' ? r.account !== 'none' : k === 'sent' ? r.account === 'none' && r.invite && r.invite.valid : r.account === 'none' && !(r.invite && r.invite.valid)))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    $('#lgT').innerHTML = list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Username</th><th>Email</th><th>Login</th><th></th></tr></thead><tbody>${list.map(r => `
+      <tr><td data-l="Name"><div style="display:flex;gap:10px;align-items:center">${avatar(r.name)}<div><b style="font-weight:500">${esc(r.name)}</b><div class="sub">${esc(r.empId)}${r.dept ? ' · ' + esc(r.dept) : ''}</div></div></div></td>
+      <td data-l="Username" class="num">${r.sameAs ? '<span class="faint">—</span>' : esc(r.username)}</td>
+      <td data-l="Email">${r.emailOk ? `<span class="mail">${esc(r.email)}</span>` : lgChip('red', r.email ? 'Not valid' : 'Missing', 'use Copy link')}</td>
+      <td data-l="Login" style="min-width:170px">${loginState(r)}</td>
+      <td><div class="acts">${r.sameAs ? '' : r.account === 'off' ? `<button class="btn o sm" data-act="lgOn" data-id="${esc(r.empId)}">${ic('play', 'sm')} Switch on</button>` : `
+        ${r.emailOk && L.mail ? `<button class="btn o sm" data-act="lgSend" data-id="${esc(r.empId)}" title="Email a new login link">${ic('send', 'sm')} ${r.account === 'on' ? 'Reset link' : r.invite && r.invite.valid ? 'Send again' : 'Send link'}</button>` : ''}
+        <button class="icon-btn" data-act="lgCopy" data-id="${esc(r.empId)}" title="Make a link to share another way (WhatsApp)">${ic('link', 'sm')}</button>
+        ${r.account === 'on' ? `<button class="icon-btn" data-act="lgOff" data-id="${esc(r.empId)}" title="Switch this login off">${ic('pause', 'sm')}</button>` : ''}`}</div></td></tr>`).join('')}</tbody></table></div><div class="foot">${list.length} people</div>` : emptyState('users', 'Nobody here');
+  };
+  bindInput('lgQ', 'lgQ', draw);
+  $$('#lgK button').forEach(b => b.addEventListener('click', () => { S.f.lgK = b.dataset.k; $$('#lgK button').forEach(x => x.classList.toggle('on', x === b)); draw(); }));
+  draw();
+  $('#lgAll').onclick = e => quiet(busy(e.currentTarget, async () => {
+    if (!(await confirmBox('Email login links?', `<div><b>${L.targets}</b> active ${L.targets === 1 ? 'person has' : 'people have'} a valid email and no login yet. Each gets their own email with a link to choose a password.</div><div class="muted" style="margin-top:8px">People who already have a login, or an unused link, are skipped. Emails go out one by one (about ${Math.max(1, Math.ceil(L.targets * 3 / 60))} min).</div>`, 'Send ' + L.targets + ' emails'))) return;
+    S.lg.job = await api('api_loginSendAll'); lgPoll(); VIEWS['set/logins'](el);
+  }));
+  if (job && job.running) lgPoll();
+};
+function lgPoll() {
+  clearTimeout(S.lgTimer);
+  S.lgTimer = setTimeout(async () => {
+    try {
+      const j = await api('api_loginStatus');
+      if (!j || !j.running) { S.lg = await api('api_logins'); if (j) toast(j.sent + ' login link(s) emailed' + (j.failed.length ? ' · ' + j.failed.length + ' not sent' : '')); }
+      else if (S.lg) S.lg.job = j;
+      if (S.route === 'set/logins') VIEWS['set/logins']($('#view'));
+      if (j && j.running) lgPoll();
+    } catch (e) { lgPoll(); }
+  }, 2500);
+}
+async function lgReload(msg) { S.lg = await api('api_logins'); if (S.route === 'set/logins') VIEWS['set/logins']($('#view')); if (msg) toast(msg); }
+function lgRow(id) { return (S.lg && S.lg.rows.find(r => r.empId === id)) || {}; }
+Object.assign(ACTIONS, {
+  lgSend: (id, btn) => quiet(busy(btn, async () => {
+    const r = lgRow(id);
+    if (r.account === 'on' && !(await confirmBox('Send a reset link?', `<div><b>${esc(r.name)}</b> already has a login (<b>${esc(r.username)}</b>). The new link lets them choose a new password; their old password keeps working until they use it.</div>`, 'Send link'))) return;
+    const x = await api('api_loginSend', id);
+    await lgReload(x.test ? 'Test mode: the email for ' + x.name + ' went to ' + x.to : 'Login link emailed to ' + x.name + ' (' + x.to + ')');
+  })),
+  lgCopy: (id, btn) => quiet(busy(btn, async () => {
+    const r = lgRow(id);
+    if (r.invite && r.invite.valid && r.invite.sent && !(await confirmBox('Make a new link?', `<div>A link was already emailed to <b>${esc(r.name)}</b>. A new link replaces it — the emailed one stops working.</div>`, 'Make new link'))) return;
+    const x = await api('api_loginLink', id);
+    copyText(x.link);
+    const ov = modal(mHead('Login link for ' + esc(x.name), 'Username: ' + esc(x.username)) + `<div class="mdl-b"><div class="field"><label>Link</label><input class="inp" id="lgLink" readonly value="${esc(x.link)}"></div>
+      <div class="muted" style="font-size:13px">Copied. Send it only to ${esc(x.name)} (for example on WhatsApp). It works once, until ${msDate(x.expires)}.</div></div>
+      <div class="mdl-f"><button class="btn ghost" data-act="close">Close</button><button class="btn c" id="lgCp">${ic('link', 'sm')} Copy again</button></div>`);
+    $('#lgLink', ov).addEventListener('focus', ev => ev.target.select());
+    $('#lgCp', ov).onclick = () => { copyText(x.link); $('#lgLink', ov).select(); toast('Link copied'); };
+    lgReload();
+  })),
+  lgOff: (id, btn) => quiet(busy(btn, async () => {
+    const r = lgRow(id);
+    if (!(await confirmBox('Switch off this login?', `<div><b>${esc(r.name)}</b> (${esc(r.username)}) is signed out everywhere and cannot sign in until you switch it on again. Their tasks and score are not changed.</div>`, 'Switch off', true))) return;
+    await api('api_loginActive', id, false); await lgReload('Login switched off');
+  })),
+  lgOn: (id, btn) => quiet(busy(btn, async () => { await api('api_loginActive', id, true); await lgReload('Login switched on'); })),
+  hdView: id => openHelpTicket(id),
+  hdSend: (id, btn) => quiet(busy(btn, async () => { const r = await api('api_helpResend', id); S.hd = null; closeModal(); if (S.route === 'set/helpdesk') VIEWS['set/helpdesk']($('#view')); toast(id + ' emailed to ' + r.to); })),
+});
+
+/* ---------------- Help Desk requests (server) ---------------- */
+VIEWS['set/helpdesk'] = el => {
+  if (!S.hd) {
+    el.innerHTML = '<div class="card"><div class="boot" style="min-height:200px"><div class="spinner"></div><div>Loading Help Desk…</div></div></div>';
+    api('api_helpTickets').then(r => { S.hd = r; if (S.route === 'set/helpdesk') VIEWS['set/helpdesk'](el); }).catch(e => { el.innerHTML = `<div class="card"><div class="boot" style="min-height:200px"><div>${esc(e.message)}</div></div></div>`; });
+    return;
+  }
+  const H = S.hd, waiting = H.rows.filter(t => !t.sent).length;
+  el.innerHTML = `${!H.mail ? `<div class="note">${ic('alert', 'sm')}<span><b>Email is not set up yet</b>, so requests are saved here but not emailed. Set it up in <a data-route="set/email" style="cursor:pointer;text-decoration:underline">Emails → Email account</a>; waiting requests are then sent within 10 minutes.</span></div>` : ''}
+    <div class="card" style="margin-bottom:20px"><div class="card-h"><div><h2>Where requests go</h2><div class="sub">Every Help Desk request (from employees and the team) is emailed here, with its file attached.</div></div></div>
+      <form class="card-b" id="hdForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;padding-top:0"><div class="field" style="flex:1;min-width:240px;margin:0"><label>Help Desk email</label><input class="inp" id="hdMail" type="email" value="${esc(H.recipient)}"></div><button class="btn c" id="hdSave">Save</button></form></div>
+    <div class="card"><div class="card-h"><div><h2>Requests</h2><div class="sub">${H.rows.length} request(s)${waiting ? ' · ' + waiting + ' not emailed yet' : ''}</div></div><button class="btn o" id="hdRe">${ic('refresh', 'sm')} Refresh</button></div>
+    ${H.rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>From</th><th>Request</th><th>File</th><th>Email</th><th></th></tr></thead><tbody>${H.rows.map(t => `
+      <tr><td data-l="Date" class="num" style="white-space:nowrap">${isoTime(t.created)}<div class="sub">${esc(t.id)}</div></td>
+      <td data-l="From"><b style="font-weight:500">${esc(t.name)}</b><div class="sub">${esc([t.company, t.department].filter(Boolean).join(' · '))}</div></td>
+      <td data-l="Request" style="min-width:220px"><span class="st ${t.category === 'Problem' ? 'red' : t.category === 'Query' ? 'violet' : 'green'}">${esc(t.category)}</span> ${esc(t.subject)}<div class="sub">${esc(t.area || '')}</div></td>
+      <td data-l="File">${t.file ? `<a href="admin/help-file?id=${encodeURIComponent(t.id)}" target="_blank" rel="noopener">${ic('file', 'sm')} ${esc(t.file.toUpperCase())}</a>` : '<span class="faint">—</span>'}</td>
+      <td data-l="Email" style="white-space:nowrap">${t.sent ? lgChip('green', 'Sent', isoTime(t.sent)) : lgChip('red', 'Not sent', t.attempts ? t.attempts + ' try(s) · last ' + isoTime(t.lastAttempt) : 'waiting')}</td>
+      <td><div class="acts"><button class="btn o sm" data-act="hdView" data-id="${esc(t.id)}">Open</button></div></td></tr>`).join('')}</tbody></table></div>` : emptyState('mail', 'No requests yet', 'Requests made from the Help Desk page appear here.')}</div>`;
+  $('#hdRe').onclick = e => quiet(busy(e.currentTarget, async () => { S.hd = await api('api_helpTickets'); VIEWS['set/helpdesk'](el); }));
+  $('#hdForm').addEventListener('submit', e => { e.preventDefault(); quiet(busy($('#hdSave'), async () => { await api('api_saveSettings', { HELPDESK_EMAIL: $('#hdMail').value.trim() }); S.hd = await api('api_helpTickets'); VIEWS['set/helpdesk'](el); toast('Saved — new requests go to ' + S.hd.recipient); })); });
+};
+function openHelpTicket(id) {
+  const t = S.hd && S.hd.rows.find(x => x.id === id); if (!t) return;
+  const kv = [['Name', t.name], ['Company', t.company], ['Department', t.department], ['Workplace', t.workplace], ['Site or location', t.location], ['Work area', t.area], ['Reference', t.reference], ['Account', t.account], ['Submitted', isoTime(t.created)], ['Email', t.sent ? 'Sent ' + isoTime(t.sent) : 'Not sent' + (t.attempts ? ' (' + t.attempts + ' try)' : '')]];
+  modal(mHead(esc(t.category) + ' · ' + esc(t.subject), esc(t.id)) + `<div class="mdl-b"><dl class="kv">${kv.filter(x => x[1]).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+    <div class="sec-t" style="margin-top:14px">Description</div><div style="white-space:pre-wrap;line-height:1.6">${esc(t.description)}</div>
+    ${t.file ? `<div style="margin-top:14px"><a class="btn o" href="admin/help-file?id=${encodeURIComponent(t.id)}" target="_blank" rel="noopener">${ic('file', 'sm')} Open attached ${esc(t.file.toUpperCase())}</a></div>` : ''}</div>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Close</button>${S.hd.mail ? `<button class="btn c" data-act="hdSend" data-id="${esc(t.id)}">${ic('send', 'sm')} ${t.sent ? 'Email again' : 'Email now'}</button>` : ''}</div>`, { wide: true });
+}
+
+/* ---------------- Email account (Gmail App Password, server) — top of Settings → Emails ---------------- */
+function drawMailAccount(box) {
+  const m = S.mailAcct;
+  if (!m) { box.innerHTML = ''; api('api_mailStatus').then(r => { S.mailAcct = r; if (document.body.contains(box)) drawMailAccount(box); }).catch(() => {}); return; }
+  const failNewer = m.lastFail && (!m.lastOk || m.lastFail.at > m.lastOk.at);
+  const form = `<form class="card-b form" id="maForm" style="border-top:1px solid var(--line2)" autocomplete="off">
+      <div class="row2"><div class="field"><label>Gmail address the app sends from</label><input class="inp" id="maUser" type="email" value="${esc(m.user || 'pc.zvsteels@gmail.com')}" autocomplete="off"></div>
+        <div class="field"><label>Gmail App Password</label><input class="inp" id="maPass" type="password" autocomplete="new-password" placeholder="16 letters, e.g. abcd efgh ijkl mnop"><div class="help">Not the normal Gmail password. Make one at <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a> (2-Step Verification must be on), name it “ZV Task Hub”, and paste the 16 letters here. It is saved only on the server and never shown again.</div></div></div>
+      <div class="btns"><button class="btn c" id="maSave">${ic('check', 'sm')} Save and send a test email</button>${m.configured ? '<button type="button" class="btn ghost" id="maCancel">Cancel</button>' : ''}</div></form>`;
+  box.innerHTML = `<div class="card" style="margin-bottom:20px"><div class="card-h"><div><h2>Email account</h2><div class="sub">The Gmail account every email of the app is sent from</div></div>
+      ${m.configured && m.canEdit ? `<button class="btn o" id="maEdit">${ic('edit', 'sm')} Change</button>` : ''}</div>
+    <div class="card-b" style="padding-top:0">${m.configured
+      ? `<div class="note ${failNewer ? '' : 'info'}" style="margin:0 0 12px">${ic(failNewer ? 'alert' : 'check', 'sm')}<span>Sending from <b>${esc(m.user)}</b> · ${m.sentToday} sent in the last 24 hours (limit ${m.limit}).${m.lastOk ? ' Last sent ' + isoTime(m.lastOk.at) + '.' : ''}${failNewer ? `<br><b>Last email failed</b> (${isoTime(m.lastFail.at)}, to ${esc(m.lastFail.rcpt)}): ${esc(m.lastFail.error || '')}` : ''}</span></div>
+         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end"><div class="field" style="flex:1;min-width:240px;margin:0"><label>Send a test email to</label><input class="inp" id="maTo" type="email" value="${esc(S.data.settings.ADMIN_EMAIL || m.user)}"></div><button class="btn o" id="maTest">${ic('mail', 'sm')} Send test email</button></div>`
+      : `<div class="note" style="margin:0">${ic('alert', 'sm')}<span><b>Email is not set up — the app sends no emails at all</b> (reminders, login links and Help Desk requests wait).${m.canEdit ? ' Enter the Gmail App Password below.' : ' Ask the Director or HR to set it up.'}</span></div>`}</div>
+    ${m.canEdit && !m.configured ? form : '<div id="maFormBox"></div>'}</div>`;
+  const bindForm = () => {
+    $('#maForm', box).addEventListener('submit', e => { e.preventDefault(); quiet(busy($('#maSave', box), async () => {
+      S.mailAcct = await api('api_mailSetup', { user: $('#maUser', box).value, pass: $('#maPass', box).value });
+      drawMailAccount(box); toast('Email account saved — a test email was sent to ' + S.mailAcct.user);
+    })); });
+    const c = $('#maCancel', box); if (c) c.onclick = () => drawMailAccount(box);
+  };
+  if (m.canEdit && !m.configured) bindForm();
+  const ed = $('#maEdit', box); if (ed) ed.onclick = () => { $('#maFormBox', box).outerHTML = form; bindForm(); $('#maPass', box).focus(); };
+  const tb = $('#maTest', box); if (tb) tb.onclick = e => quiet(busy(e.currentTarget, async () => { S.mailAcct = await api('api_mailTest', $('#maTo', box).value); drawMailAccount(box); toast('Test email sent to ' + $('#maTo', box).value); }));
 }
 
 VIEWS['set/holidays'] = el => {
@@ -1882,7 +2099,7 @@ VIEWS['set/holidays'] = el => {
 VIEWS['set/email'] = el => {
   const m = S.data.mail;
   const KIND = { DEL_ASSIGN: 'New task', DEL_REVISE: 'Date revised', DEL_REMIND: '2-day reminder', DEL_NUDGE: 'Follow-up', CL_TODAY: 'Checklist due today', CL_NUDGE: 'Checklist reminder', CL_ASSIGN: 'New checklist task' };
-  el.innerHTML = `<div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+  el.innerHTML = `<div id="mailAcct"></div><div class="kpis" style="grid-template-columns:repeat(3,1fr)">
       <div class="kpi"><div class="l">Emails left today</div><div class="v num">${m.quota}</div><div class="s">Gmail daily limit</div></div>
       <div class="kpi"><div class="l">Waiting to send</div><div class="v num">${m.queued}</div><div class="s">sent every 10 minutes</div></div>
       <div class="kpi"><div class="l">Tomorrow ${esc(S.data.settings.REMINDER_HOUR)}:00 run</div><div class="v num">${m.forecast ? m.forecast[0].total : '—'}</div><div class="s">${m.forecast ? (m.forecast[0].autoMail === 'off' ? 'Delegation automail is OFF' : m.forecast[0].delegation + ' delegation reminder(s) · checklist: manual only') : ''}${m.forecast && m.forecast[0].total > m.quota ? ' · <b style="color:var(--red)">above the daily limit</b>' : ''}</div></div></div>
@@ -1895,6 +2112,7 @@ VIEWS['set/email'] = el => {
       <button class="btn c" id="aTest">${ic('mail', 'sm')} Send sample to test inbox</button>
       <div class="muted" style="width:100%;font-size:12.5px">Builds the exact email this person would get for one of their real pending tasks and sends it only to <b>${esc(S.data.settings.TEST_EMAIL || S.data.settings.ADMIN_EMAIL)}</b>.</div></div>
     ${m.recent.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>To</th><th>Type</th><th>Queued</th><th>Status</th></tr></thead><tbody>${m.recent.map(r => `<tr><td data-l="To">${esc(r.name)}<div class="sub">${esc(r.to)}</div></td><td data-l="Type">${esc(KIND[r.kind] || r.kind)}</td><td data-l="Queued" class="num">${fmtDT(r.created)}</td><td data-l="Status">${(() => { const st = mailState({ s: r.status, t: r.sent || r.created, test: /^TEST/.test(r.error || ''), why: r.error }); return rmHtml(st.k, st.l, st.d); })()}${r.sent && r.status === 'Sent' ? `<div class="sub">${fmtDT(r.sent)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : emptyState('mail', 'No emails yet')}</div>`;
+  drawMailAccount($('#mailAcct'));
   $('#aTest').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_testEmail', $('#tPerson').value, $('#tKind').value); toast('Sample for ' + r.person + ' sent to ' + r.to + (r.emailStatus !== 'ok' ? ' — note: real emails to this person are on hold (' + r.emailStatus + ')' : '')); }));
   $('#aMorning').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_runMorningNow'); await refresh(`${r.sent} email(s) sent`); }));
   $('#aRetry').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_retryFailed'); await refresh(`${r.sent} email(s) sent`); }));

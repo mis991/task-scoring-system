@@ -31,10 +31,11 @@ const check = store.integrity();
 if (check !== 'ok') { log('error', 'DATABASE INTEGRITY CHECK FAILED: ' + check + ' — restore the newest backup (README → Restore).'); process.exit(1); }
 const rt = createRuntime({ store, srcDir: cfg.SRC_DIR, filesDir: cfg.FILES_DIR, baseUrl: cfg.BASE_URL, log });
 const props = rt.ctx.PropertiesService.getScriptProperties();
-const { Auth, loginPage, setupPage } = require('./auth');
+const { Auth, loginPage, setupPage, setPasswordPage } = require('./auth');
 const auth = new Auth(store.db, { secure: /^https:/i.test(cfg.BASE_URL) });
 const { helpDesk, escape: escapeHelp, maxAttachmentEncoded } = require('./help-desk');
-const help = helpDesk(store);
+const help = helpDesk(store, { recipient: () => props.getProperty('HELPDESK_EMAIL') });
+const mail = require('./mail');
 
 if (!rt.sheetNames().includes('Employees')) {
   log('info', 'Empty database → running setup (loads all employees, checklist, history and delegation data once)…');
@@ -68,6 +69,74 @@ function pump() {
     }
   });
 }
+
+const lg = require('./logins').logins({ db: store.db, auth, rt, run, baseUrl: cfg.BASE_URL, log });
+
+/* ---------------- admin calls that live in the server, not in the Apps Script code (Settings → Logins, Help Desk, email account) ---------------- */
+const hasMail = () => !!(process.env.SMTP_USER && process.env.SMTP_PASS);
+const canEditMail = u => !!u && (u.role === 'director' || u.role === 'hr');
+function mailStatus(u) {
+  const db = store.db;
+  return {
+    configured: hasMail(), user: process.env.SMTP_USER || '', host: process.env.SMTP_HOST || 'smtp.gmail.com', port: Number(process.env.SMTP_PORT || 465),
+    limit: Number(process.env.MAIL_DAILY_LIMIT || 400), remaining: mail.remainingQuota(store), sentToday: store.mailsSentSince(new Date(Date.now() - 86400000).toISOString()),
+    lastOk: db.prepare('SELECT at, rcpt, subject FROM mail_log WHERE ok = 1 ORDER BY id DESC LIMIT 1').get() || null,
+    lastFail: db.prepare('SELECT at, rcpt, subject, error FROM mail_log WHERE ok = 0 ORDER BY id DESC LIMIT 1').get() || null,
+    canEdit: canEditMail(u),
+  };
+}
+/** writes KEY=value lines into the .env file (keeps every other line); the file stays readable only by the app */
+function writeEnv(updates) {
+  let lines = fs.existsSync(cfg.ENV_FILE) ? fs.readFileSync(cfg.ENV_FILE, 'utf8').split(/\r?\n/) : [];
+  for (const [k, v] of Object.entries(updates)) {
+    const i = lines.findIndex(l => new RegExp('^\\s*' + k + '\\s*=').test(l));
+    if (i >= 0) lines[i] = k + '=' + v; else lines.splice(lines.length && lines[lines.length - 1] === '' ? lines.length - 1 : lines.length, 0, k + '=' + v);
+  }
+  const tmp = cfg.ENV_FILE + '.tmp';
+  fs.writeFileSync(tmp, lines.join('\n').replace(/\n*$/, '\n'), { mode: 0o600 });
+  fs.renameSync(tmp, cfg.ENV_FILE);
+}
+function testMail(to, why) {
+  mail.send(store, { to, subject: 'ZV Task Hub — email is working', name: 'ZV Steels Pvt. Ltd. · PC Team',
+    body: 'This is a test email from the ZV Task Hub (' + why + ').\n\nIf you can read this, the app can send emails.\n\n' + cfg.BASE_URL,
+    htmlBody: '<div style="font:15px Arial,sans-serif;color:#212121;max-width:560px"><p>This is a test email from the <b>ZV Task Hub</b> (' + escapeHelp(why) + ').</p><p>If you can read this, the app can send emails.</p><p style="color:#757575">' + escapeHelp(cfg.BASE_URL) + '</p></div>' });
+}
+const SRV = {
+  api_logins: () => {
+    let testMode = false; try { testMode = !!rt.ctx.testMode_(); } catch (e) { testMode = true; }
+    return { rows: lg.list(), job: lg.status(), targets: lg.sendAllTargets().length, testMode, mail: hasMail(), linkDays: lg.LINK_DAYS };
+  },
+  api_loginSend: (u, empId) => lg.send(empId, u ? u.email : 'admin'),
+  api_loginLink: (u, empId) => { const r = lg.create(empId, u ? u.email : 'admin'); return { link: r.link, username: r.username, expires: r.expires, name: r.emp.Name }; },
+  api_loginSendAll: u => lg.sendAll(u ? u.email : 'admin'),
+  api_loginStatus: () => lg.status(),
+  api_loginActive: (u, empId, on) => { lg.setActive(empId, on); return true; },
+  api_helpTickets: () => ({ rows: help.list(), recipient: help.recipient(), mail: hasMail() }),
+  api_helpResend: (u, id) => help.resend(id),
+  api_mailStatus: u => mailStatus(u),
+  api_mailSetup: (u, f) => {
+    if (!canEditMail(u)) throw new Error('Only the Director or HR can change the email account.');
+    const user = String((f && f.user) || '').trim().toLowerCase(), pass = String((f && f.pass) || '').replace(/\s+/g, '');
+    if (!rt.ctx.isEmail_(user)) throw new Error('Enter the Gmail address the app sends from.');
+    if (!/^[A-Za-z0-9]{8,64}$/.test(pass)) throw new Error('Paste the 16-letter Gmail App Password (spaces are fine).');
+    const old = { SMTP_USER: process.env.SMTP_USER, SMTP_PASS: process.env.SMTP_PASS };
+    process.env.SMTP_USER = user; process.env.SMTP_PASS = pass;
+    try { testMail(user, 'email account saved by ' + u.name); }
+    catch (e) {
+      for (const k of Object.keys(old)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; }
+      throw new Error('Gmail did not accept this address and App Password, so nothing was saved. ' + e.message.replace(/^Email could not be sent:\s*/, ''));
+    }
+    writeEnv({ SMTP_USER: user, SMTP_PASS: pass });
+    log('info', 'email account set to ' + user + ' by ' + u.email);
+    return mailStatus(u);
+  },
+  api_mailTest: (u, to) => {
+    to = String(to || '').trim();
+    if (!rt.ctx.isEmail_(to)) throw new Error('Enter a valid email address.');
+    testMail(to, 'sent by ' + (u ? u.name : 'admin'));
+    return mailStatus(u);
+  },
+};
 
 /* ---------------- pages ---------------- */
 const readSrc = f => fs.readFileSync(path.join(cfg.SRC_DIR, f), 'utf8');
@@ -170,6 +239,28 @@ const server = http.createServer(async (req, res) => {
         } catch (e) { return send(res, 400, 'text/html; charset=utf-8', setupPage({ error: e.message, username: f.get('username'), name: f.get('name') })); }
       }
     }
+    if (p === '/set-password' && (req.method === 'GET' || req.method === 'POST')) {
+      const html = (code, o) => send(res, code, 'text/html; charset=utf-8', setPasswordPage(o), { 'Referrer-Policy': 'no-referrer' });
+      if (req.method === 'GET') {
+        const t = url.searchParams.get('t') || '';
+        try { return html(200, Object.assign({ token: t }, lg.peek(t))); } catch (e) { return html(400, { bad: e.message }); }
+      }
+      const f = new URLSearchParams(await readBody(req, 8192));
+      const t = f.get('t') || '';
+      let who;
+      try { who = lg.peek(t); } catch (e) { return html(400, { bad: e.message }); }
+      try {
+        const r = lg.use(t, f.get('password') || '', f.get('password2') || '');
+        return send(res, 303, 'text/plain', '', { location: r.user.app ? '/' : '/workspace', 'set-cookie': auth.setCookie(r.token) });
+      } catch (e) { return html(400, Object.assign({ token: t, error: e.message }, who)); }
+    }
+    if (req.method === 'GET' && p === '/admin/help-file') {
+      if (!authorized(req)) return askLogin(res);
+      const f = help.file(url.searchParams.get('id'));
+      if (!f) return send(res, 404, 'text/plain', 'File not found');
+      res.writeHead(200, Object.assign({ 'content-type': f.mime, 'content-length': f.bytes.length, 'content-disposition': 'inline; filename="help-desk.' + f.type + '"', 'cache-control': 'private, no-store' }, SEC));
+      return res.end(f.bytes);
+    }
     if (p === '/logout') { auth.logout(req); return send(res, 303, 'text/plain', '', { location: auth.enabled() ? '/login' : '/', 'set-cookie': auth.clearCookie() }); }
     if (req.method === 'GET' && p === '/me') { const u = auth.user(req); return send(res, 200, 'application/json', JSON.stringify(u ? { user: u } : { user: null, accounts: auth.enabled() })); }
     if (p === '/help-desk' && (req.method === 'GET' || req.method === 'POST')) {
@@ -206,14 +297,15 @@ const server = http.createServer(async (req, res) => {
       const user = auth.user(req);
       if (!user || user.role !== 'employee') return send(res, 401, 'application/json', JSON.stringify({ error: 'Sign in to view your workspace.' }));
       if (req.headers['x-requested-with'] !== 'ZVTaskHub') return send(res, 403, 'text/plain', 'Forbidden');
-      const input = JSON.parse(await readBody(req, 4096));
+      const input = JSON.parse(await readBody(req, cfg.MAX_BODY));   // "done" can carry a proof file
       const action = input?.action;
       const periods = ['last', 'week', 'month', 'lastMonth'];
-      if (!['tasks', 'score', 'done'].includes(action) || (action === 'score' && !periods.includes(input.period))) {
+      if (!['tasks', 'score', 'done', 'commits', 'commit'].includes(action) || (action === 'score' && !periods.includes(input.period))) {
         return send(res, 400, 'application/json', JSON.stringify({ error: 'Invalid workspace request.' }));
       }
       try {
-        const result = await run('employeeWorkspace_', [user.empId, action, input, action === 'score' ? references[input.period] : null]);
+        const ref = action === 'score' ? references[input.period] : /^commit/.test(action) ? { last: references.last } : null;
+        const result = await run('employeeWorkspace_', [user.empId, action, input, ref]);
         return send(res, 200, 'application/json', JSON.stringify({ result }));
       } catch (error) {
         return send(res, 422, 'application/json', JSON.stringify({ error: error.message }));
@@ -230,6 +322,11 @@ const server = http.createServer(async (req, res) => {
       if (req.headers['x-requested-with'] !== 'ZVTaskHub') return send(res, 403, 'text/plain', 'Forbidden');
       const body = JSON.parse(await readBody(req, cfg.MAX_BODY));
       const fn = String(body.fn || ''), args = Array.isArray(body.args) ? body.args : [];
+      if (Object.prototype.hasOwnProperty.call(SRV, fn)) {
+        if (!authorized(req)) return send(res, 401, 'application/json', JSON.stringify({ error: 'Login required — reload the page.' }));
+        try { const out = await SRV[fn](auth.user(req), ...args.slice(1)); return send(res, 200, 'application/json', JSON.stringify({ ok: true, result: out === undefined ? null : out })); }
+        catch (e) { return send(res, 200, 'application/json', JSON.stringify({ ok: false, error: String((e && e.message) || e) })); }
+      }
       if (!/^api_[A-Za-z0-9_]+$/.test(fn) || fn.endsWith('_') || !rt.has(fn)) return send(res, 404, 'application/json', JSON.stringify({ error: 'Unknown function ' + fn }));
       const user = auth.user(req);
       if (EMP_FNS.has(fn) && user?.role === 'employee' && String(args[0]) !== user.empId) {

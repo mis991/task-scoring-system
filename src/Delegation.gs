@@ -301,3 +301,24 @@ function saveProof_(proof, prefix, personName) {
   const folder = DriveApp.getFolderById(ensureProofFolder_());
   return folder.createFile(Utilities.newBlob(bytes, mime, fileName));
 }
+
+
+/** Every attached proof (all time) of Delegation ('del') or Checklist ('cl') tasks, newest first — the "Proofs" button (HR / Director). */
+function api_proofList(token, type) {
+  requireAdmin_(token);
+  const out = [];
+  if (type === 'cl') {
+    readAll_(SHEET.CL).forEach(function (c) {
+      if (!c.ProofURL) return;
+      out.push({ id: String(c['Task ID']), empId: String(c.EmpID), name: c.Name, task: c.Task, due: String(c.DueDay || ymd_(c.Planned)), done: stamp_(c.Actual),
+        onTime: c.OnTime || '', by: c.CompletedBy || '', proof: c.ProofURL, remarks: c.Remarks || '', status: c.Status, co: /^A[OF]-/.test(String(c['Task ID'])) ? 'ALCO' : 'ZV' });
+    });
+  } else {
+    readAll_(SHEET.DEL).forEach(function (t) {
+      if (!t.ProofURL) return;
+      out.push({ id: String(t.TaskID), empId: String(t.EmpID), name: t.Name, task: t.Task, due: ymd_(t.PlannedDate), done: stamp_(t.CompletedAt),
+        onTime: t.OnTime || '', by: t.CompletedBy || '', proof: t.ProofURL, remarks: t.Remarks || '', status: t.Status });
+    });
+  }
+  return out.sort(function (a, b) { return a.done < b.done ? 1 : a.done > b.done ? -1 : 0; });
+}

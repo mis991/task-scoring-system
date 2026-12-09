@@ -178,7 +178,8 @@ function emailOwners_(emps) {
 function emailHealth_(e, owners) {
   if (!String(e.Email || '').trim()) return { s: 'missing' };
   if (!isEmail_(e.Email)) return { s: 'invalid' };
-  const others = (owners[String(e.Email).toLowerCase()] || []).filter(function (o) { return String(o.EmpID) !== String(e.EmpID); });
+  // the two IDs of one person (ZV + ALCO, EM_SAME_PERSON) are not "someone else" in the same inbox
+  const others = (owners[String(e.Email).toLowerCase()] || []).filter(function (o) { return String(emPersonId_(o.EmpID)) !== String(emPersonId_(e.EmpID)); });
   if (others.length && String(e.EmailOK) !== 'Shared OK') return { s: 'shared', with: others.map(function (o) { return o.Name; }) };
   return { s: 'ok', shared: others.length ? others.map(function (o) { return o.Name; }) : null };
 }
@@ -521,7 +522,7 @@ function buildTaskEmail_(q, v, ctx, test) {
     '<tr><td style="padding:2px 18px 10px;' + F + 'font-size:16px;font-weight:500;line-height:1.5;color:#212121">' + escHtml_(taskText).replace(/\n/g, '<br>') + '</td></tr>' +
     '<tr><td style="padding:0 18px 14px"><table role="presentation" cellspacing="0" cellpadding="0">' + rowsHtml + '</table></td></tr></table></td></tr>' +
     (link ? '<tr><td align="center" style="padding:24px 28px 4px"><a href="' + link + '" style="display:inline-block;background:' + (v.type === 'del' ? '#1976D2' : '#F57C00') + ';color:#ffffff;text-decoration:none;' + F + 'font-size:14px;font-weight:600;letter-spacing:1px;text-transform:uppercase;padding:13px 26px;border-radius:4px">Mark as done</a>' +
-      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:10px">Opens your personal task page — you can attach a screenshot / proof (optional).</div></td></tr>' : '') +
+      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:10px">Opens your personal task page — ' + (v.type === 'del' ? 'attach a screenshot / proof (required for Delegation tasks).' : 'you can attach a screenshot / proof (optional).') + '</div></td></tr>' : '') +
     (others && v.type === 'del' ? '<tr><td style="padding:14px 28px 0;' + F + 'font-size:13px;color:#616161;text-align:center">You have ' + others + ' other pending task' + (others > 1 ? 's' : '') + ' — all are listed on your task page.</td></tr>' : '') +
     '<tr><td style="padding:24px 28px 4px;' + F + 'font-size:14px;color:#424242">With regards,<br><b>PC Team</b> · ' + escHtml_(org) + '</td></tr>' +
     '<tr><td style="padding:16px 28px 22px;' + F + 'font-size:11.5px;line-height:1.6;color:#9E9E9E;border-top:1px solid #EEEEEE">This email is about one task assigned to ' + escHtml_(name) + '. If it has reached you by mistake, please reply and let us know.</td></tr>' +
@@ -631,7 +632,7 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
         table(p.list) + button(p.emp, p.name + ' — open my tasks') + otherNote(p.emp, p.list) + '</td></tr>';
     }).join('')
     : '<tr><td style="padding:16px 28px 0">' + table(all) + button(people[0].emp, reminder ? 'Open my tasks · mark as done' : 'Open my tasks') +
-      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:8px">Opens your personal task page — mark each task as done there (attaching proof is optional).</div>' + otherNote(people[0].emp, all) + '</td></tr>';
+      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:8px">Opens your personal task page — mark each task as done there (' + (isDel ? 'attach proof — required for Delegation tasks' : 'attaching proof is optional') + ').</div>' + otherNote(people[0].emp, all) + '</td></tr>';
 
   const who = shared ? andJoin(names) : names[0];
   const banner = test ? '<tr><td style="background:#FFF4E5;padding:10px 28px;' + F + 'font-size:12.5px;color:#663C00;border-bottom:1px solid #FFE0B2">🧪 <b>TEST MODE</b> — this email was NOT sent to ' + escHtml_(shared ? 'the shared inbox' : who) + ' (' + escHtml_(inbox) + '). It was delivered only to ' + escHtml_(test.to) + '.</td></tr>' : '';

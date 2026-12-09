@@ -108,7 +108,7 @@ const EM_ALIAS = { 'zrl sir': 'ID-46' };
  * EM Score counts them under the person's main ID, so both checklists make ONE checklist score (decided 5 Dec 2026).
  * The second ID gets no EM row of its own.
  */
-const EM_SAME_PERSON = { 'ID-36': 'ID-6', 'ID-37': 'ID-9', 'ID-38': 'ID-10', 'ID-39': 'ID-13', 'ID-40': 'ID-23' };
+const EM_SAME_PERSON = { 'ID-36': 'ID-6', 'ID-37': 'ID-9', 'ID-38': 'ID-10', 'ID-39': 'ID-13', 'ID-40': 'ID-23', 'ID-70': 'ID-69' };   // ID-70 = Nausheen in ZV, ID-69 = Nausheen in ALCO (9 Dec 2026)
 function emPersonId_(id) { id = String(id); return EM_SAME_PERSON[id] || id; }
 
 const emKey_ = function (s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); };
@@ -1052,6 +1052,11 @@ function api_emCommits(token) {
 /** f = {empId, week (a Monday, this week or later), target (−100 … 0), note} · target '' = remove the commitment */
 function api_emCommit(token, f) {
   requireAdmin_(token);
+  return emSaveCommit_(f, 'App');
+}
+
+/** saves (or with target '' removes) one commitment · by = who set it ('App' = HR / Director, 'Employee (name)' = the person) */
+function emSaveCommit_(f, by) {
   f = f || {};
   return withLock_(function () {
     const emp = getEmployee_(String(f.empId || ''));
@@ -1066,10 +1071,53 @@ function api_emCommit(token, f) {
     }
     const target = Number(f.target);
     if (!isFinite(target) || target < -100 || target > 0) throw new Error('The committed score must be between −100 and 0 (0 = best).');
-    const rec = { EmpID: String(emp.EmpID), Name: emp.Name, Week: week, Target: emRound_(target), Note: String(f.note || '').trim().slice(0, 300), UpdatedAt: new Date() };
+    const rec = { EmpID: String(emp.EmpID), Name: emp.Name, Week: week, Target: emRound_(target), Note: String(f.note || '').trim().slice(0, 300), UpdatedAt: new Date(), CreatedBy: by || 'App' };   // CreatedBy = who set it last
     if (old) updateObj_(SHEET.COMMIT, old._row, rec);
-    else { rec.CreatedAt = new Date(); rec.CreatedBy = 'App'; appendRows_(SHEET.COMMIT, [rec]); }
-    log_('App', 'EM_COMMIT', String(emp.EmpID), week + ' → ' + rec.Target + (rec.Note ? ' · ' + rec.Note : ''));
+    else { rec.CreatedAt = new Date(); appendRows_(SHEET.COMMIT, [rec]); }
+    log_(by || 'App', 'EM_COMMIT', String(emp.EmpID), week + ' → ' + rec.Target + (rec.Note ? ' · ' + rec.Note : ''));
     return emCommitToClient_(Object.assign({}, old || {}, rec));
   });
+}
+
+
+/**
+ * An employee leaves (Employees → Remove, or EM dashboard → Delete):
+ *   1. ALL their open work (pending Delegation, pending checklist, recurring checklist tasks) goes to f.toId — required
+ *      whenever something is open, so no task is ever left behind or lost;
+ *   2. mode 'remove' = set inactive (can be activated again) · mode 'delete' = removed for good from the EM Score,
+ *      Employees and every list (decided 9 Dec 2026). Completed tasks always stay as history.
+ */
+function api_employeeLeaving(token, f) {
+  requireAdmin_(token);
+  f = f || {};
+  const id = String(f.empId || '').trim(), mode = f.mode === 'delete' ? 'delete' : 'remove';
+  const reason = String(f.reason || '').trim();
+  if (!id) throw new Error('Choose a person.');
+  if (mode === 'delete' && reason.length < 3) throw new Error('Please write a reason.');
+  return withLock_(function () {
+    if (deletedEmpIds_().indexOf(id) >= 0) throw new Error('This person is already deleted.');
+    const e = getEmployee_(id);
+    if (!e && mode === 'remove') throw new Error('Employee not found.');
+    const name = e ? e.Name : id;
+    let moved = null;
+    const open = openWork_(id);
+    if (openWorkCount_(open)) {
+      if (!f.toId) throw new Error(name + ' still has ' + open.del + ' pending Delegation task(s), ' + open.cl + ' pending checklist item(s) and ' + open.sch + ' recurring checklist task(s). Choose who takes them over.');
+      moved = transferWork_(id, f.toId, (mode === 'delete' ? 'deleted' : 'left') + (reason ? ': ' + reason : ''));
+    }
+    personIds_(id).forEach(function (x) {   // the second ID of the same person goes too
+      const r = getEmployee_(x);
+      if (r && isActive_(r)) updateObj_(SHEET.EMP, r._row, { Active: false, UpdatedAt: new Date() });
+    });
+    const props = PropertiesService.getScriptProperties();
+    if (mode === 'delete') props.setProperty('DELETED_EMP_IDS', deletedEmpIds_().concat(personIds_(id).filter(function (x) { return deletedEmpIds_().indexOf(x) < 0; })).join(','));
+    props.setProperty('EM_DIRTY', '1');
+    log_('App', mode === 'delete' ? 'EMP_DELETE' : 'EMP_LEFT', id, name + (moved ? ' · tasks → ' + moved.to : '') + (reason ? ' · ' + reason.slice(0, 300) : ''));
+    return { empId: id, name: name, mode: mode, moved: moved };
+  });
+}
+
+/** Older name of the EM dashboard delete (no transfer: refused while work is open). */
+function api_emDeleteEmployee(token, empId, reason, toId) {
+  return api_employeeLeaving(token, { empId: empId, reason: reason, toId: toId, mode: 'delete' });
 }

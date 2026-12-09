@@ -12,7 +12,7 @@
  *   D on a holiday/Sunday → skipped.  W/F/M/Q/Y on a holiday/Sunday → moved to the PREVIOUS working day (same rule as the old checklist system).
  */
 
-const FREQ_LABEL = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', N: 'Monthly (weekday)', Q: 'Quarterly', Y: 'Yearly' };
+const FREQ_LABEL = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', N: 'Monthly (weekday)', Q: 'Quarterly', H: 'Half-yearly', Y: 'Yearly' };   // N: older tasks only (no longer offered)
 const NTH_LABEL = ['', '1st', '2nd', '3rd', '4th', 'last'];
 const WD_SHORT = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -77,7 +77,7 @@ function validateRule_(r) {
   if (r.freq === 'N' && r.weekdays.length !== 1) throw new Error('Pick exactly one weekday.');
   if (r.freq === 'N' && !(r.monthDay >= 1 && r.monthDay <= 5)) throw new Error('Pick which week of the month (1st–4th or last).');
   if (r.end && r.end < r.start) throw new Error('End date must be after start date.');
-  if (r.monthDay !== 'L' && !(r.monthDay >= 1 && r.monthDay <= 31)) throw new Error('Day of month must be 1–31 or "Last".');
+  if (r.monthDay !== 'L' && !(r.monthDay >= 1 && r.monthDay <= 31)) throw new Error('Date of month must be 1–31 or "Last".');
 }
 
 function describeRule_(r) {
@@ -90,6 +90,7 @@ function describeRule_(r) {
     case 'M': return 'Monthly on the ' + md;
     case 'N': return 'Monthly on the ' + (NTH_LABEL[r.monthDay] || r.monthDay) + ' ' + (['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][r.weekdays[0]] || '');
     case 'Q': return 'Every 3 months on the ' + md;
+    case 'H': return 'Every 6 months on the ' + md;
     case 'Y': return 'Every year on ' + (r.monthDay === 'L' ? 'the last day of ' : md + ' ') + Utilities.formatDate(parseYmd_(r.start, '12:00'), APP.TZ, 'MMMM');
   }
   return r.freq;
@@ -123,6 +124,7 @@ function isBaseOccurrence_(r, base) {
       return Math.ceil(d / 7) === r.monthDay;                     // 1st..4th <weekday> of the month
     }
     case 'Q': return monthsFromStart % 3 === 0 && d === domTarget();
+    case 'H': return monthsFromStart % 6 === 0 && d === domTarget();
     case 'Y': return monthsFromStart % 12 === 0 && d === domTarget();
   }
   return false;
@@ -273,7 +275,7 @@ function scheduleFromForm_(f, emp) {
   return {
     EmpID: emp.EmpID, Name: emp.ChecklistName || emp.Name, Email: emp.Email,
     Department: String(f.dept || emp.Department || '').trim(), Task: task, Freq: r.freq,
-    Weekdays: r.weekdays.join(','), MonthDay: (r.freq === 'M' || r.freq === 'N' || r.freq === 'Q' || r.freq === 'Y') ? String(r.monthDay) : '',
+    Weekdays: r.weekdays.join(','), MonthDay: (r.freq === 'M' || r.freq === 'N' || r.freq === 'Q' || r.freq === 'H' || r.freq === 'Y') ? String(r.monthDay) : '',
     StartDate: parseYmd_(r.start), EndDate: r.end ? parseYmd_(r.end) : '', Notes: String(f.notes || '').trim().slice(0, 500),
     _rule: r,
   };
@@ -291,7 +293,7 @@ function api_previewSchedule(token, f) {
   const today = todayYmd_();
   const from = r.start > today ? r.start : today;
   const hol = holidaySet_();
-  const dates = occurrences_(r, from, addDays_(from, r.freq === 'Y' ? 800 : 400), hol).slice(0, 6);
+  const dates = occurrences_(r, from, addDays_(from, r.freq === 'Y' || r.freq === 'H' ? 800 : 400), hol).slice(0, 6);
   return { desc: describeRule_(r), dates: dates };
 }
 
@@ -329,10 +331,15 @@ function api_updateSchedule(token, f) {
     const sig = function (x) { const r = ruleOf_(x); return [r.freq, r.weekdays.join(','), r.monthDay, r.start, r.end].join('|'); };
     if (sig(old) !== sig(rec)) { rec.FixedDates = ''; rec.FixedUntil = ''; }
     updateObj_(SHEET.SCH, row, rec);
-    // pending future occurrences: refresh text / person, then resync dates
+    // pending future occurrences: refresh text / person, then resync dates.
+    // A new person also takes over the overdue (still pending) dates, so the EM Score counts them for the new doer (9 Dec 2026).
+    const personChanged = String(emp.EmpID) !== String(old.EmpID);
     readAll_(SHEET.CL).forEach(function (c) {
-      if (String(c.ScheduleID) === String(f.id) && c.Status === 'Pending' && String(c.DueDay) >= todayYmd_()) {
+      if (String(c.ScheduleID) !== String(f.id) || c.Status !== 'Pending') return;
+      if (String(c.DueDay) >= todayYmd_()) {
         updateObj_(SHEET.CL, c._row, { Task: rec.Task, Name: rec.Name, 'Email of Person Accountable': rec.Email, EmpID: String(emp.EmpID), Department: rec.Department, Freq: rec.Freq });
+      } else if (personChanged) {
+        updateObj_(SHEET.CL, c._row, { Name: rec.Name, 'Email of Person Accountable': rec.Email, EmpID: String(emp.EmpID) });
       }
     });
     syncChecklist_(f.id);
@@ -565,4 +572,69 @@ function api_restoreChecklistItem(token, id) {
     log_('App', 'CL_RESTORE', id, back);
     return { status: back };
   });
+}
+
+
+/** Every EmpID that is this person (main ID + a second ID of the same person, EM_SAME_PERSON). */
+function personIds_(empId) {
+  const main = String(emPersonId_(empId)), out = [main];
+  Object.keys(EM_SAME_PERSON).forEach(function (k) { if (EM_SAME_PERSON[k] === main) out.push(k); });
+  return out;
+}
+
+/** Open work of a person (all their IDs): pending Delegation tasks, pending checklist items, recurring checklist tasks (running + paused). */
+function openWork_(empId) {
+  const ids = personIds_(empId), mine = function (x) { return ids.indexOf(String(x.EmpID)) >= 0; };
+  const sch = readAll_(SHEET.SCH).filter(mine);
+  return {
+    del: readAll_(SHEET.DEL).filter(function (t) { return mine(t) && t.Status === 'Pending'; }).length,
+    cl: readAll_(SHEET.CL).filter(function (c) { return mine(c) && c.Status === 'Pending'; }).length,
+    sch: sch.length, schActive: sch.filter(function (x) { return x.Active === true || String(x.Active).toUpperCase() === 'TRUE'; }).length,
+  };
+}
+function openWorkCount_(w) { return w.del + w.cl + w.sch; }
+
+/**
+ * Someone leaves: ALL their open work goes to another person — pending Delegation tasks, pending checklist items
+ * and every recurring checklist task. Completed / cancelled tasks stay with the person who did them (history and
+ * past EM Scores do not change). No lock here: callers hold it.
+ */
+function transferWork_(fromId, toId, why) {
+  const from = getEmployee_(String(fromId)), to = getEmployee_(String(toId));
+  if (!from || !to) throw new Error('Employee not found.');
+  const ids = personIds_(from.EmpID);
+  if (ids.indexOf(String(emPersonId_(to.EmpID))) >= 0) throw new Error('Choose a different person to take over the tasks.');
+  if (!isActive_(to)) throw new Error(to.Name + ' is inactive — choose an active employee.');
+  const mine = function (x) { return ids.indexOf(String(x.EmpID)) >= 0; };
+  const out = { del: 0, cl: 0, sch: 0, to: to.Name, toId: String(to.EmpID) }, today = todayYmd_();
+  const dn = to.DelegationName || to.Name, cn = to.ChecklistName || to.Name;
+  if (openWorkCount_(openWork_(from.EmpID)) && !isEmail_(to.Email)) throw new Error(to.Name + ' has no valid email. Add it in Employees first.');
+  readAll_(SHEET.DEL).forEach(function (t) {
+    if (!mine(t) || t.Status !== 'Pending') return;
+    updateObj_(SHEET.DEL, t._row, { EmpID: to.EmpID, Name: to.Name, DelegationName: dn, Phone: to.Phone, Email: to.Email, ReminderSentAt: '' });
+    out.del++;
+  });
+  readAll_(SHEET.SCH).forEach(function (x) {
+    if (!mine(x)) return;
+    updateObj_(SHEET.SCH, x._row, { EmpID: String(to.EmpID), Name: cn, Email: to.Email, UpdatedAt: new Date() });
+    out.sch++;
+  });
+  readAll_(SHEET.CL).forEach(function (c) {
+    if (!mine(c) || c.Status !== 'Pending') return;
+    updateObj_(SHEET.CL, c._row, { EmpID: String(to.EmpID), Name: cn, 'Email of Person Accountable': to.Email });
+    out.cl++;
+  });
+  log_('App', 'TASKS_TRANSFER', String(from.EmpID) + ' → ' + String(to.EmpID), from.Name + ' → ' + to.Name + ': ' + out.del + ' delegation, ' + out.cl + ' checklist item(s), ' + out.sch + ' recurring task(s)' + (why ? ' · ' + why : ''));
+  return out;
+}
+
+/** Server CLI (used once, 9 Dec 2026):  node cli.js run reassignChecklistPerson_ '"ID-35"' '"ID-49"' '"reason"' */
+function reassignChecklistPerson_(fromId, toId, why) {
+  return withLock_(function () { return transferWork_(fromId, toId, why); });
+}
+
+/** Employees / EM dashboard → "Remove" or "Delete": what is still open, shown before choosing who takes over. */
+function api_openWork(token, empId) {
+  requireAdmin_(token);
+  return openWork_(empId);
 }

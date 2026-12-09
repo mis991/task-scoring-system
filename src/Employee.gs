@@ -38,19 +38,30 @@ function api_emp_done(empId, key, f) {
   return employeeDone_(e, f);
 }
 
+/** true when a task row belongs to this person — also under their second ID (EM_SAME_PERSON, e.g. an ALCO checklist ID) */
+function samePerson_(a, b) { return String(emPersonId_(a)) === String(emPersonId_(b)); }
+
 function employeeDone_(e, f) {
   const who = 'Employee (' + e.Name + ')';
-  if (f.type === 'del') return completeDelegation_(f.id, who, f.remarks, f.proof, e.EmpID);
+  if (f.type === 'del') {
+    // an employee must attach proof to finish a Delegation task (checklist: optional) — decided 9 Dec 2026
+    if (!f.proof || !f.proof.data) throw new Error('Please attach proof (a photo, screenshot or PDF) — it is required to mark a Delegation task done.');
+    const row = findRow_(SHEET.DEL, f.id);
+    const owner = row ? String(getObj_(SHEET.DEL, row).EmpID) : String(e.EmpID);
+    return completeDelegation_(f.id, who, f.remarks, f.proof, samePerson_(owner, e.EmpID) ? owner : e.EmpID);
+  }
   if (f.type === 'cl') {
     const row = findRow_(SHEET.CL, f.id);
+    let owner = String(e.EmpID);
     if (row) {
       const c = getObj_(SHEET.CL, row);
-      if (String(c.EmpID) !== String(e.EmpID)) throw new Error('This task is not assigned to you.');
+      if (!samePerson_(c.EmpID, e.EmpID)) throw new Error('This task is not assigned to you.');
+      owner = String(c.EmpID);
       const due = employeeChecklistDue_(c);
       if (!due) throw new Error('This checklist item has no valid due date. Please contact your manager.');
       if (due > todayYmd_()) throw new Error('This checklist item is due on ' + fmtNice_(due) + ' — you can mark it done from that day.');
     }
-    return completeChecklist_(f.id, who, f.remarks, f.proof, e.EmpID);
+    return completeChecklist_(f.id, who, f.remarks, f.proof, owner);
   }
   throw new Error('Unknown task type.');
 }
@@ -80,22 +91,36 @@ function helpDeskDepartments_(company) {
 function employeeWorkspace_(empId, action, input, reference) {
   const e = getEmployee_(String(empId));
   if (!e || !isActive_(e)) throw new Error('Your employee profile is not active. Contact your manager.');
-  const owns = row => String(row.EmpID) === String(e.EmpID);
+  const owns = row => samePerson_(row.EmpID, e.EmpID);   // both IDs of a person listed twice (ZV + ALCO)
   const today = todayYmd_();
   if (action === 'done') {
-    employeeDone_(e, { type: input.type, id: String(input.id || '') });
+    employeeDone_(e, { type: input.type, id: String(input.id || ''), remarks: String(input.remarks || '').slice(0, 1000), proof: input.proof || null });
     return { saved: true };
   }
-  if (action === 'score') {
-    const report = emCompute_(input.period, {});
-    const useReference = reference && reference.period.from === report.period.from && reference.period.to === report.period.to;
+  const scoreOf = (period, ref) => {
+    const report = emCompute_(period, {});
+    const useReference = ref && ref.period.from === report.period.from && ref.period.to === report.period.to;
     const owner = String(emPersonId_(e.EmpID));
-    const found = (useReference ? reference.rows : report.rows).find(r => String(r.empId) === owner);
+    const found = (useReference ? ref.rows : report.rows).find(r => String(r.empId) === owner);
     const row = found && useReference ? applyEmScoreExclusions_(JSON.parse(JSON.stringify(found))) : found;
     return { period: report.period, score: row ? {
       final: row.final, delegation: row.delAvg, checklist: row.clScore, fms: row.fmsScore,
       assigned: row.assigned, completed: row.completed, onTime: row.onTime,
     } : null };
+  };
+  if (action === 'score') return scoreOf(input.period, reference);
+  if (action === 'commits' || action === 'commit') {
+    // the person's own commitment for next week (same as Old vs New → Scores & commitments); reference = saved reports by period
+    const W = emCommitWeeks_(), owner = String(emPersonId_(e.EmpID));
+    if (action === 'commit') {
+      const t = input.target;
+      if (t === '' || t == null || !isFinite(Number(t))) throw new Error('Enter the score you commit to, between −100 and 0.');
+      emSaveCommit_({ empId: owner, week: W.next, target: Number(t), note: input.note }, 'Employee (' + e.Name + ')');
+    }
+    const mine = readAll_(SHEET.COMMIT).filter(c => String(c.EmpID) === owner);
+    const at = w => { const c = mine.find(x => String(x.Week) === w); return c ? emCommitToClient_(c) : null; };
+    const last = scoreOf('last', reference && reference.last), week = scoreOf('week', null);
+    return { weeks: W, last: last.score ? last.score.final : null, week: week.score ? week.score.final : null, target: at(W.week), next: at(W.next) };
   }
   const checklist = readAll_(SHEET.CL);
   const alco = new Set(checklist.filter(c => /^A[OF]-/.test(String(c['Task ID']))).map(c => c.ScheduleID));

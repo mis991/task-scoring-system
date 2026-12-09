@@ -94,6 +94,13 @@ class Auth {
       throw new Error(ok ? 'This account is switched off.' : 'Wrong username or password.');
     }
     this.fails.delete(key);
+    return this.startSession(email);
+  }
+  /** signs an (active) account in without a password — after a login link was used */
+  startSession(email) {
+    email = String(email || '').trim().toLowerCase();
+    const u = this.db.prepare('SELECT * FROM users WHERE email = ? AND active = 1').get(email);
+    if (!u) throw new Error('No active account for ' + email);
     const token = crypto.randomBytes(32).toString('base64url');
     this.db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now());
     this.db.prepare('INSERT INTO sessions (token, email, created, expires) VALUES (?, ?, ?, ?)')
@@ -121,6 +128,7 @@ class Auth {
 Auth.DUMMY = Auth.hash('not-a-real-password');
 Auth.ROLES = ROLES;
 Auth.MIN_PASSWORD = MIN_PASSWORD;
+Auth.USER_RE = USER_RE;
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 /** the sign-in page (plain HTML, no script needed) */
@@ -142,7 +150,7 @@ button{font:inherit;font-weight:700;padding:12px;border:0;border-radius:8px;back
 <label>Username<input type="text" name="email" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="${esc(email)}"></label>
 <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
 <input type="hidden" name="next" value="${esc(next || '/')}">
-<button type="submit">Sign in</button><div class="foot">Forgot your password? Contact your manager.</div></form></div></body></html>`;
+<button type="submit">Sign in</button><div class="foot">Forgot your password? Ask your manager for a new login link.</div></form></div></body></html>`;
 }
 /** one-time page to make the first (director) account; the server shows it only while no account exists, only on this computer */
 function setupPage({ error, username, name }) {
@@ -154,4 +162,18 @@ function setupPage({ error, username, name }) {
 <label>Same password again<input type="password" name="password2" autocomplete="new-password" required></label>
 <button type="submit">CREATE DIRECTOR LOGIN</button></form>`).replace('<title>Sign in', '<title>First account');
 }
-module.exports = { Auth, loginPage, setupPage, ROLES };
+/** page opened from a login link: the employee chooses a password (no script needed) */
+function setPasswordPage({ error, token, name, username, bad }) {
+  const form = bad
+    ? `<div class="form-x"><h2>Login link</h2><div class="err" role="alert">${esc(bad)}</div><div class="foot"><a href="/login">Go to sign in</a></div></div>`
+    : `<form method="post" action="/set-password"><h2>Choose your password</h2>
+<div class="ok">Hello <b>${esc(name)}</b>. Your username is <b>${esc(username)}</b> — you will use it with this password to sign in.</div>${error ? `<div class="err" role="alert">${esc(error)}</div>` : ''}
+<input type="text" name="username" value="${esc(username)}" autocomplete="username" hidden>
+<label>New password<input type="password" name="password" autocomplete="new-password" minlength="${MIN_PASSWORD}" required autofocus></label>
+<label>Same password again<input type="password" name="password2" autocomplete="new-password" minlength="${MIN_PASSWORD}" required></label>
+<input type="hidden" name="t" value="${esc(token)}">
+<button type="submit">Save password and sign in</button><div class="foot">This link works once. Keep your password to yourself.</div></form>`;
+  return loginPage({}).replace(/<form[\s\S]*<\/form>/, form).replace('<title>Sign in', '<title>Set password')
+    .replace('</style>', '.form-x{padding:clamp(24px,5vw,44px);display:grid;gap:14px;align-content:center}.form-x h2{font-size:27px;letter-spacing:-.04em;margin:0}</style>');
+}
+module.exports = { Auth, loginPage, setupPage, setPasswordPage, ROLES };

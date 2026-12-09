@@ -97,7 +97,7 @@ function openDone(type, id) {
   $('#modal-root').innerHTML = `<div class="ov"><div class="mdl">
     <div class="mdl-h"><div><h3>Mark as done</h3><p>Completion time is saved as now.</p></div><button class="icon-btn" id="mx">${ic(I.x)}</button></div>
     <div class="mdl-b form"><div class="quote">${esc(item.task)}</div>
-      <label class="drop" id="drop"><input type="file" accept="image/*,application/pdf" id="pf"><div id="dIn">${ic(I.up)}<div class="b mt8" style="color:var(--ink)">Attach screenshot / proof <span class="faint" style="font-weight:500">(optional)</span></div><div style="font-size:12px">Image or PDF · max 10 MB</div></div></label>
+      <label class="drop" id="drop"><input type="file" accept="image/*,application/pdf" id="pf"><div id="dIn">${ic(I.up)}<div class="b mt8" style="color:var(--ink)">Attach screenshot / proof <span class="faint" style="font-weight:500">${type === 'del' ? '(required)' : '(optional)'}</span></div><div style="font-size:12px">Image or PDF · max 10 MB</div></div></label>
       <div class="field"><label>Note <span class="faint">(optional)</span></label><textarea class="inp" id="rm" style="min-height:70px" placeholder="Anything to tell your manager…"></textarea></div></div>
     <div class="mdl-f"><button class="btn" id="mc">Cancel</button><button class="btn primary" id="go">${ic(I.check)} Confirm done</button></div></div></div>`;
   const close = () => $('#modal-root').innerHTML = '';
@@ -106,6 +106,7 @@ function openDone(type, id) {
   $('#go').onclick = async () => {
     const b = $('#go'); b.disabled = true; b.textContent = 'Saving…';
     try {
+      if (type === 'del' && !$('#pf').files[0]) throw new Error('Please attach proof — it is required for Delegation tasks.');
       const proof = await prep($('#pf').files[0]);
       await call('api_emp_done', { type, id, remarks: $('#rm').value, proof });
       $('#modal-root').innerHTML = `<div class="ov"><div class="mdl"><div class="mdl-b" style="text-align:center;padding:34px 22px"><div class="ok-big">${ic(I.check)}</div><h3 style="margin:6px 0">Marked as done ✅</h3><div class="muted">Thank you! It's recorded with today's date.</div><button class="btn primary mt24" id="ok">Continue</button></div></div></div>`;
