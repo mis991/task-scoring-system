@@ -47,7 +47,8 @@ function avatar(n, size) { let h = 0; for (const ch of String(n)) h = (h * 31 + 
 const empById = id => (S.data.employees || []).find(e => String(e.EmpID) === String(id));
 const empName = (id, fb) => (empById(id) || {}).Name || fb || id;
 const clName = (id, fb) => { const e = empById(id) || {}; return e.ChecklistName || e.Name || fb || id; };
-const FREQ = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', N: 'Monthly (weekday)', Q: 'Quarterly', Y: 'Yearly' };
+const FREQ = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', Q: 'Quarterly', H: 'Half-yearly', Y: 'Yearly' };
+const FREQ_OLD = { N: 'Monthly (weekday)' };   // no longer offered; older recurring tasks with it still show their name
 const WD = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 const IC = {
@@ -642,7 +643,7 @@ async function clDelete(ids) {
 }
 function openClEditModal(id) {
   const c = S.data.checklist.find(x => x.id === id), today = TODAY(), done = c.status === 'Completed';
-  const ov = modal(mHead('Edit checklist item', `${esc(rosterName(c.name) || clName(c.empId, c.name))} · ${esc(FREQ[c.freq] || c.freq || '')} · this change applies to this date`) + `
+  const ov = modal(mHead('Edit checklist item', `${esc(rosterName(c.name) || clName(c.empId, c.name))} · ${esc(FREQ[c.freq] || FREQ_OLD[c.freq] || c.freq || '')} · this change applies to this date`) + `
     <form class="mdl-b form" autocomplete="off" onsubmit="return false">
       <div class="field">${comboHtml('ceEmp', c.empId)}</div>
       <div class="row2"><div class="field"><label>Due date *</label><input type="date" class="inp" id="ceDue" value="${c.due}"></div>
@@ -1080,10 +1081,10 @@ function scheduleForm(s) {
     <div class="row2"><div class="field">${comboHtml('schEmp', s.empId)}</div>
       <div class="field"><input class="inp" id="schDept" placeholder="Department" value="${esc(s.dept || (empById(s.empId) || {}).Department || '')}"></div></div>
     <div class="field"><textarea class="inp" id="schTask" style="min-height:90px" placeholder="Describe the task (e.g. Data entry of purchase bills in ERP)">${esc(s.task)}</textarea></div>
-    <div class="field"><label>Frequency *</label>${segHtml('schFreq', s.freq, Object.entries(FREQ))}</div>
+    <div class="field"><label>Frequency *</label>${segHtml('schFreq', s.freq, Object.entries(FREQ).concat(FREQ_OLD[s.freq] ? [[s.freq, FREQ_OLD[s.freq]]] : []))}</div>
     <div class="field" id="schWdBox"><label>On which day? *</label><div class="wd" id="schWd">${[1, 2, 3, 4, 5, 6, 7].map(d => `<button type="button" data-d="${d}" class="${(s.weekdays || []).includes(d) ? 'on' : ''}">${WD[d]}</button>`).join('')}</div><div class="help">A weekly off or holiday moves to the previous working day, same as the old system — Office: Sunday → Saturday · Factory (off on Friday): Friday → Thursday.</div></div>
     <div class="field" id="schNthBox"><label>Which week of the month? *</label><select class="inp" id="schNth" style="max-width:260px">${[[1, '1st'], [2, '2nd'], [3, '3rd'], [4, '4th'], [5, 'Last']].map(([v, l]) => `<option value="${v}" ${+nth === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-    <div class="field" id="schMdBox"><label>Day of month *</label><select class="inp" id="schMd" style="max-width:260px">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('')}<option value="L">Last day</option></select></div>
+    <div class="field" id="schMdBox"><label>Date of month *</label><select class="inp" id="schMd" style="max-width:260px">${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('')}<option value="L">Last day</option></select></div>
     <div class="row2"><div class="field"><label>Start date *</label><input type="date" class="inp" id="schStart" value="${esc(s.start || today)}"></div>
       <div class="field"><label>End date (optional)</label><input type="date" class="inp" id="schEnd" value="${esc(s.end || '')}"></div></div>
     <div class="preview" id="schPrev"><span class="muted">Next dates will appear here…</span></div>`;
@@ -1094,7 +1095,7 @@ function bindScheduleForm(s) {
   const vis = () => {
     $('#schWdBox').classList.toggle('hide', !['W', 'F', 'N'].includes(freq));
     $('#schNthBox').classList.toggle('hide', freq !== 'N');
-    $('#schMdBox').classList.toggle('hide', !['M', 'Q', 'Y'].includes(freq));
+    $('#schMdBox').classList.toggle('hide', !['M', 'Q', 'H', 'Y'].includes(freq));
     if (freq === 'N') { const on = $$('#schWd button.on'); on.slice(1).forEach(b => b.classList.remove('on')); }
   };
   let tm = null;
@@ -1142,7 +1143,7 @@ VIEWS['cl/schedules'] = el => {
     <div class="lk-title">Recurring Tasks</div>
     ${checkN ? `<div class="note">${ic('alert', 'sm')}<span>${checkN} task(s) are marked <b>Please check</b> — their old frequency code was unusual. Open them with Edit and confirm the day.</span></div>` : ''}
     ${F.html(false)}
-    <div class="subbar checklist-tools"><select class="inp outl" id="schFreqF" style="max-width:240px"><option value="">All frequencies</option>${Object.entries(FREQ).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>${segHtml('schShow', S.f.schShow || 'live', [['live', 'Running'], ['deleted', 'Deleted']])}<button class="btn c" data-route="cl/add">${ic('plus', 'sm')} Add Task</button></div>
+    <div class="subbar checklist-tools"><select class="inp outl" id="schFreqF" style="max-width:240px"><option value="">All frequencies</option>${Object.entries(Object.assign({}, FREQ, FREQ_OLD)).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>${segHtml('schShow', S.f.schShow || 'live', [['live', 'Running'], ['deleted', 'Deleted']])}<button class="btn c" data-route="cl/add">${ic('plus', 'sm')} Add Task</button></div>
     <div id="scht"></div></div>`;
   const draw = () => {
     const delMode = S.f.schShow === 'deleted';
@@ -1308,9 +1309,10 @@ function cpPerson(el, empId) {
     <h3 class="cp-h">Recurring tasks <span class="muted" style="font-weight:400">— each one is a "kind" of task; deleting it removes it on every date</span></h3>
     <div class="subbar checklist-tools">${segHtml('cpShow', S.f.cpShow, [['live', 'Running'], ['deleted', 'Deleted']])}</div>
     <div class="bulkbar" id="cpBulk"></div><div id="cpS"></div>
+    <div hidden><!-- the "Dates" history list is not shown (9 Dec 2026); it still feeds Print -->
     <h3 class="cp-h" id="cpDates">Dates</h3>
     <div class="subbar checklist-tools">${segHtml('cpStat', S.f.cpStat, [['pending', 'Pending'], ['done', 'Done'], ['missed', 'Not done'], ['deleted', 'Deleted'], ['all', 'All']])}<span id="cpSchF"></span></div>
-    <div class="bulkbar" id="cpDBulk"></div><div id="cpD"></div></div>`;
+    <div class="bulkbar" id="cpDBulk"></div><div id="cpD"></div></div></div>`;
   const drawS = () => {
     const del = S.f.cpShow === 'deleted';
     const list = (del ? schAll.filter(s => s.deleted) : live).sort((a, b) => a.task.localeCompare(b.task));
@@ -1324,7 +1326,7 @@ function cpPerson(el, empId) {
       <td data-l="Repeats">${esc(s.desc)}${s.end ? `<div class="sub">until ${dmy(s.end)}</div>` : ''}</td>
       <td data-l="Next due" class="num" style="white-space:nowrap">${del ? '—' : s.active ? (s.next ? dmy(s.next) : '—') : '<span class="st gray">Paused</span>'}</td>
       <td data-l="Done so far" class="num">${b.total ? `${b.done} / ${b.total}${b.missed ? ` <span style="color:var(--red)">(${b.missed} missed)</span>` : ''}` : '—'}</td>
-      <td>${del ? `<button class="btn o sm" data-act="schRestore" data-id="${s.id}">${ic('undo', 'sm')} Restore</button>` : `<div class="acts"><button class="btn ghost sm" data-cpsch="${s.id}" title="Show the dates of this task">Dates</button><button class="btn o sm" data-act="schEdit" data-id="${s.id}">${ic('edit', 'sm')} Edit</button><button class="icon-btn" data-act="schToggle" data-id="${s.id}" title="${s.active ? 'Pause' : 'Resume'}">${ic(s.active ? 'pause' : 'play', 'sm')}</button><button class="icon-btn" data-act="schDelete" data-id="${s.id}" title="Delete on all dates">${ic('trash', 'sm')}</button></div>`}</td></tr>`; }).join('')}</tbody></table></div>`
+      <td>${del ? `<button class="btn o sm" data-act="schRestore" data-id="${s.id}">${ic('undo', 'sm')} Restore</button>` : `<div class="acts"><button class="btn o sm" data-act="schEdit" data-id="${s.id}">${ic('edit', 'sm')} Edit</button><button class="icon-btn" data-act="schToggle" data-id="${s.id}" title="${s.active ? 'Pause' : 'Resume'}">${ic(s.active ? 'pause' : 'play', 'sm')}</button><button class="icon-btn" data-act="schDelete" data-id="${s.id}" title="Delete on all dates">${ic('trash', 'sm')}</button></div>`}</td></tr>`; }).join('')}</tbody></table></div>`
       : emptyState('repeat', del ? 'No deleted tasks' : 'No recurring tasks', del ? '' : 'Add one with “Add task”.');
   };
   const drawD = () => {
@@ -1373,6 +1375,7 @@ function cpPerson(el, empId) {
     else if (x.id === 'cpDAll') { $$('#cpD [data-cpd]').forEach(b => { if (x.checked) S.clSel.add(b.dataset.cpd); else S.clSel.delete(b.dataset.cpd); }); drawD(); }
     else if (x.dataset.cpd) { if (x.checked) S.clSel.add(x.dataset.cpd); else S.clSel.delete(x.dataset.cpd); drawD(); }
   });
+  S.f.cpSch = ''; S.f.cpStat = 'pending';   // the hidden Dates list (used by Print) = all pending dates
   drawS(); drawD();
 }
 

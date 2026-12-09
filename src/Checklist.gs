@@ -12,7 +12,7 @@
  *   D on a holiday/Sunday → skipped.  W/F/M/Q/Y on a holiday/Sunday → moved to the PREVIOUS working day (same rule as the old checklist system).
  */
 
-const FREQ_LABEL = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', N: 'Monthly (weekday)', Q: 'Quarterly', Y: 'Yearly' };
+const FREQ_LABEL = { D: 'Daily', W: 'Weekly', F: 'Fortnightly', M: 'Monthly', N: 'Monthly (weekday)', Q: 'Quarterly', H: 'Half-yearly', Y: 'Yearly' };   // N: older tasks only (no longer offered)
 const NTH_LABEL = ['', '1st', '2nd', '3rd', '4th', 'last'];
 const WD_SHORT = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -77,7 +77,7 @@ function validateRule_(r) {
   if (r.freq === 'N' && r.weekdays.length !== 1) throw new Error('Pick exactly one weekday.');
   if (r.freq === 'N' && !(r.monthDay >= 1 && r.monthDay <= 5)) throw new Error('Pick which week of the month (1st–4th or last).');
   if (r.end && r.end < r.start) throw new Error('End date must be after start date.');
-  if (r.monthDay !== 'L' && !(r.monthDay >= 1 && r.monthDay <= 31)) throw new Error('Day of month must be 1–31 or "Last".');
+  if (r.monthDay !== 'L' && !(r.monthDay >= 1 && r.monthDay <= 31)) throw new Error('Date of month must be 1–31 or "Last".');
 }
 
 function describeRule_(r) {
@@ -90,6 +90,7 @@ function describeRule_(r) {
     case 'M': return 'Monthly on the ' + md;
     case 'N': return 'Monthly on the ' + (NTH_LABEL[r.monthDay] || r.monthDay) + ' ' + (['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][r.weekdays[0]] || '');
     case 'Q': return 'Every 3 months on the ' + md;
+    case 'H': return 'Every 6 months on the ' + md;
     case 'Y': return 'Every year on ' + (r.monthDay === 'L' ? 'the last day of ' : md + ' ') + Utilities.formatDate(parseYmd_(r.start, '12:00'), APP.TZ, 'MMMM');
   }
   return r.freq;
@@ -123,6 +124,7 @@ function isBaseOccurrence_(r, base) {
       return Math.ceil(d / 7) === r.monthDay;                     // 1st..4th <weekday> of the month
     }
     case 'Q': return monthsFromStart % 3 === 0 && d === domTarget();
+    case 'H': return monthsFromStart % 6 === 0 && d === domTarget();
     case 'Y': return monthsFromStart % 12 === 0 && d === domTarget();
   }
   return false;
@@ -273,7 +275,7 @@ function scheduleFromForm_(f, emp) {
   return {
     EmpID: emp.EmpID, Name: emp.ChecklistName || emp.Name, Email: emp.Email,
     Department: String(f.dept || emp.Department || '').trim(), Task: task, Freq: r.freq,
-    Weekdays: r.weekdays.join(','), MonthDay: (r.freq === 'M' || r.freq === 'N' || r.freq === 'Q' || r.freq === 'Y') ? String(r.monthDay) : '',
+    Weekdays: r.weekdays.join(','), MonthDay: (r.freq === 'M' || r.freq === 'N' || r.freq === 'Q' || r.freq === 'H' || r.freq === 'Y') ? String(r.monthDay) : '',
     StartDate: parseYmd_(r.start), EndDate: r.end ? parseYmd_(r.end) : '', Notes: String(f.notes || '').trim().slice(0, 500),
     _rule: r,
   };
@@ -291,7 +293,7 @@ function api_previewSchedule(token, f) {
   const today = todayYmd_();
   const from = r.start > today ? r.start : today;
   const hol = holidaySet_();
-  const dates = occurrences_(r, from, addDays_(from, r.freq === 'Y' ? 800 : 400), hol).slice(0, 6);
+  const dates = occurrences_(r, from, addDays_(from, r.freq === 'Y' || r.freq === 'H' ? 800 : 400), hol).slice(0, 6);
   return { desc: describeRule_(r), dates: dates };
 }
 
