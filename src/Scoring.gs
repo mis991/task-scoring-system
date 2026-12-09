@@ -1081,31 +1081,43 @@ function emSaveCommit_(f, by) {
 
 
 /**
- * EM dashboard → delete an old employee for good (decided 9 Dec 2026: remove the person, keep the history).
- * The person leaves the EM Score, Employees and every list / dropdown; their completed tasks stay in History.
- * Only when nothing is left to do: no pending Delegation task, no pending checklist item, no active recurring task.
+ * An employee leaves (Employees → Remove, or EM dashboard → Delete):
+ *   1. ALL their open work (pending Delegation, pending checklist, recurring checklist tasks) goes to f.toId — required
+ *      whenever something is open, so no task is ever left behind or lost;
+ *   2. mode 'remove' = set inactive (can be activated again) · mode 'delete' = removed for good from the EM Score,
+ *      Employees and every list (decided 9 Dec 2026). Completed tasks always stay as history.
  */
-function api_emDeleteEmployee(token, empId, reason) {
+function api_employeeLeaving(token, f) {
   requireAdmin_(token);
-  const id = String(empId || '').trim();
+  f = f || {};
+  const id = String(f.empId || '').trim(), mode = f.mode === 'delete' ? 'delete' : 'remove';
+  const reason = String(f.reason || '').trim();
   if (!id) throw new Error('Choose a person.');
-  if (String(reason || '').trim().length < 3) throw new Error('Please write a reason.');
+  if (mode === 'delete' && reason.length < 3) throw new Error('Please write a reason.');
   return withLock_(function () {
     if (deletedEmpIds_().indexOf(id) >= 0) throw new Error('This person is already deleted.');
     const e = getEmployee_(id);
+    if (!e && mode === 'remove') throw new Error('Employee not found.');
     const name = e ? e.Name : id;
-    const del = readAll_(SHEET.DEL).filter(function (t) { return String(t.EmpID) === id && t.Status === 'Pending'; }).length;
-    const cl = readAll_(SHEET.CL).filter(function (c) { return String(c.EmpID) === id && c.Status === 'Pending'; }).length;
-    const sch = readAll_(SHEET.SCH).filter(function (x) { return String(x.EmpID) === id && (x.Active === true || String(x.Active).toUpperCase() === 'TRUE'); }).length;
-    if (del || cl || sch) {
-      throw new Error(name + ' still has ' + [del ? del + ' pending Delegation task(s)' : '', cl ? cl + ' pending checklist item(s)' : '', sch ? sch + ' active recurring checklist task(s)' : ''].filter(Boolean).join(', ') +
-        '. Give them to someone else (or delete them) first, then delete the person.');
+    let moved = null;
+    const open = openWork_(id);
+    if (openWorkCount_(open)) {
+      if (!f.toId) throw new Error(name + ' still has ' + open.del + ' pending Delegation task(s), ' + open.cl + ' pending checklist item(s) and ' + open.sch + ' recurring checklist task(s). Choose who takes them over.');
+      moved = transferWork_(id, f.toId, (mode === 'delete' ? 'deleted' : 'left') + (reason ? ': ' + reason : ''));
     }
-    if (e && isActive_(e)) updateObj_(SHEET.EMP, e._row, { Active: false, UpdatedAt: new Date() });
+    personIds_(id).forEach(function (x) {   // the second ID of the same person goes too
+      const r = getEmployee_(x);
+      if (r && isActive_(r)) updateObj_(SHEET.EMP, r._row, { Active: false, UpdatedAt: new Date() });
+    });
     const props = PropertiesService.getScriptProperties();
-    props.setProperty('DELETED_EMP_IDS', deletedEmpIds_().concat([id]).join(','));
+    if (mode === 'delete') props.setProperty('DELETED_EMP_IDS', deletedEmpIds_().concat(personIds_(id).filter(function (x) { return deletedEmpIds_().indexOf(x) < 0; })).join(','));
     props.setProperty('EM_DIRTY', '1');
-    log_('App', 'EMP_DELETE', id, name + ' · ' + String(reason).trim().slice(0, 300));
-    return { empId: id, name: name };
+    log_('App', mode === 'delete' ? 'EMP_DELETE' : 'EMP_LEFT', id, name + (moved ? ' · tasks → ' + moved.to : '') + (reason ? ' · ' + reason.slice(0, 300) : ''));
+    return { empId: id, name: name, mode: mode, moved: moved };
   });
+}
+
+/** Older name of the EM dashboard delete (no transfer: refused while work is open). */
+function api_emDeleteEmployee(token, empId, reason, toId) {
+  return api_employeeLeaving(token, { empId: empId, reason: reason, toId: toId, mode: 'delete' });
 }

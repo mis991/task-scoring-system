@@ -573,28 +573,66 @@ function api_restoreChecklistItem(token, id) {
 }
 
 
+/** Every EmpID that is this person (main ID + a second ID of the same person, EM_SAME_PERSON). */
+function personIds_(empId) {
+  const main = String(emPersonId_(empId)), out = [main];
+  Object.keys(EM_SAME_PERSON).forEach(function (k) { if (EM_SAME_PERSON[k] === main) out.push(k); });
+  return out;
+}
+
+/** Open work of a person (all their IDs): pending Delegation tasks, pending checklist items, recurring checklist tasks (running + paused). */
+function openWork_(empId) {
+  const ids = personIds_(empId), mine = function (x) { return ids.indexOf(String(x.EmpID)) >= 0; };
+  const sch = readAll_(SHEET.SCH).filter(mine);
+  return {
+    del: readAll_(SHEET.DEL).filter(function (t) { return mine(t) && t.Status === 'Pending'; }).length,
+    cl: readAll_(SHEET.CL).filter(function (c) { return mine(c) && c.Status === 'Pending'; }).length,
+    sch: sch.length, schActive: sch.filter(function (x) { return x.Active === true || String(x.Active).toUpperCase() === 'TRUE'; }).length,
+  };
+}
+function openWorkCount_(w) { return w.del + w.cl + w.sch; }
+
 /**
- * Hands every recurring checklist task and every PENDING checklist item of one person to another (e.g. someone left).
- * Completed / cancelled items stay with the person who had them (history and their past EM Score do not change).
- * Server only:  node cli.js run reassignChecklistPerson_ '"ID-35"' '"ID-49"' '"reason"'
+ * Someone leaves: ALL their open work goes to another person — pending Delegation tasks, pending checklist items
+ * and every recurring checklist task. Completed / cancelled tasks stay with the person who did them (history and
+ * past EM Scores do not change). No lock here: callers hold it.
  */
-function reassignChecklistPerson_(fromId, toId, why) {
+function transferWork_(fromId, toId, why) {
   const from = getEmployee_(String(fromId)), to = getEmployee_(String(toId));
   if (!from || !to) throw new Error('Employee not found.');
-  if (!isActive_(to)) throw new Error(to.Name + ' is inactive.');
-  return withLock_(function () {
-    const name = to.ChecklistName || to.Name, out = { schedules: 0, pending: 0, overdue: 0 }, today = todayYmd_();
-    readAll_(SHEET.SCH).forEach(function (x) {
-      if (String(x.EmpID) !== String(from.EmpID)) return;
-      updateObj_(SHEET.SCH, x._row, { EmpID: String(to.EmpID), Name: name, Email: to.Email, UpdatedAt: new Date() });
-      out.schedules++;
-    });
-    readAll_(SHEET.CL).forEach(function (c) {
-      if (String(c.EmpID) !== String(from.EmpID) || c.Status !== 'Pending') return;
-      updateObj_(SHEET.CL, c._row, { EmpID: String(to.EmpID), Name: name, 'Email of Person Accountable': to.Email });
-      out.pending++; if (String(c.DueDay) < today) out.overdue++;
-    });
-    log_('App', 'CL_REASSIGN', String(from.EmpID) + ' → ' + String(to.EmpID), out.schedules + ' recurring task(s), ' + out.pending + ' pending item(s)' + (why ? ' · ' + why : ''));
-    return out;
+  const ids = personIds_(from.EmpID);
+  if (ids.indexOf(String(emPersonId_(to.EmpID))) >= 0) throw new Error('Choose a different person to take over the tasks.');
+  if (!isActive_(to)) throw new Error(to.Name + ' is inactive — choose an active employee.');
+  const mine = function (x) { return ids.indexOf(String(x.EmpID)) >= 0; };
+  const out = { del: 0, cl: 0, sch: 0, to: to.Name, toId: String(to.EmpID) }, today = todayYmd_();
+  const dn = to.DelegationName || to.Name, cn = to.ChecklistName || to.Name;
+  if (openWorkCount_(openWork_(from.EmpID)) && !isEmail_(to.Email)) throw new Error(to.Name + ' has no valid email. Add it in Employees first.');
+  readAll_(SHEET.DEL).forEach(function (t) {
+    if (!mine(t) || t.Status !== 'Pending') return;
+    updateObj_(SHEET.DEL, t._row, { EmpID: to.EmpID, Name: to.Name, DelegationName: dn, Phone: to.Phone, Email: to.Email, ReminderSentAt: '' });
+    out.del++;
   });
+  readAll_(SHEET.SCH).forEach(function (x) {
+    if (!mine(x)) return;
+    updateObj_(SHEET.SCH, x._row, { EmpID: String(to.EmpID), Name: cn, Email: to.Email, UpdatedAt: new Date() });
+    out.sch++;
+  });
+  readAll_(SHEET.CL).forEach(function (c) {
+    if (!mine(c) || c.Status !== 'Pending') return;
+    updateObj_(SHEET.CL, c._row, { EmpID: String(to.EmpID), Name: cn, 'Email of Person Accountable': to.Email });
+    out.cl++;
+  });
+  log_('App', 'TASKS_TRANSFER', String(from.EmpID) + ' → ' + String(to.EmpID), from.Name + ' → ' + to.Name + ': ' + out.del + ' delegation, ' + out.cl + ' checklist item(s), ' + out.sch + ' recurring task(s)' + (why ? ' · ' + why : ''));
+  return out;
+}
+
+/** Server CLI (used once, 9 Dec 2026):  node cli.js run reassignChecklistPerson_ '"ID-35"' '"ID-49"' '"reason"' */
+function reassignChecklistPerson_(fromId, toId, why) {
+  return withLock_(function () { return transferWork_(fromId, toId, why); });
+}
+
+/** Employees / EM dashboard → "Remove" or "Delete": what is still open, shown before choosing who takes over. */
+function api_openWork(token, empId) {
+  requireAdmin_(token);
+  return openWork_(empId);
 }

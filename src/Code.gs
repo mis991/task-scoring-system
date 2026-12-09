@@ -615,6 +615,9 @@ function api_saveEmployee(token, f) {
       Active: f.Active === false ? false : true, UpdatedAt: new Date(),
       EmailOK: (before && String(before.Email).toLowerCase() === email) ? (f.EmailOK !== undefined ? f.EmailOK : before.EmailOK || '') : (f.EmailOK || ''),
     };
+    if (!isNew && old && isActive_(old) && rec.Active === false && openWorkCount_(openWork_(empId))) {
+      throw new Error(name + ' still has open tasks. Use "Remove" in Employees — it lets you choose who takes all of them over.');
+    }
     if (isNew) {
       rec.CreatedAt = new Date();
       appendRows_(SHEET.EMP, [rec]);

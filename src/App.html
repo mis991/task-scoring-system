@@ -340,13 +340,7 @@ const ACTIONS = {
   empRemove: id => empRemove(id),
   emEdit: id => openEmEdit(id),
   proofs: (type, btn) => quiet(busy(btn, async () => openProofs(type, await api('api_proofList', type)))),
-  emDel: async (id, btn) => {
-    const row = Object.values(S.em || {}).map(r => r && r.rows && r.rows.find(x => x.empId === id)).find(Boolean) || {};
-    const name = row.name || (empById(id) || {}).Name || id;
-    const why = await reasonBox('Delete ' + name + ' permanently?', `<div><b>${esc(name)}</b> (${esc(id)}) is removed from the EM Score, Employees and every list for good. Their completed tasks stay in History.</div><div class="muted" style="margin-top:8px">Only possible when they have no pending task and no active recurring task left — move those to someone else first.</div>`, 'Delete permanently', true, true);
-    if (why === null) return;
-    quiet(busy(btn, async () => { const r = await api('api_emDeleteEmployee', id, why); await refresh(r.name + ' deleted'); }));
-  },
+  emDel: (id, btn) => quiet(busy(btn, () => openLeaving(id, 'delete'))),
   sendRem: (id, btn) => sendReminders(btn),
   clSendRem: (id, btn) => sendClReminders(btn),
   autoMail: (id, btn) => toggleAutoMail(btn),
@@ -680,13 +674,35 @@ function openClEditModal(id) {
     closeModal(); await refresh('Checklist item updated');
   })));
 }
-async function empRemove(id) {
-  const e = empById(id);
-  const pend = S.data.delegation.filter(t => t.empId === id && t.status === 'Pending').length;
-  const sch = S.data.schedules.filter(s => s.empId === id && s.active).length;
-  if (!(await confirmBox('Remove ' + e.Name + '?', `<div>${esc(e.Name)} is set to <b>inactive</b>: no new tasks, no emails, and their recurring checklist stops creating new dates. History and scores stay (nothing is erased); you can activate them again with Edit.</div>
-    ${pend || sch ? `<div class="cthint warn" style="margin-top:12px"><div><b>Still open:</b> ${pend} pending delegation task(s) · ${sch} running recurring task(s). Give them to someone else first (Edit), or they stay pending.</div></div>` : ''}`, 'Remove', true))) return;
-  quiet(api('api_saveEmployee', { _existing: true, EmpID: id, Name: e.Name, Email: e.Email, Phone: e.Phone, Department: e.Department, Location: e.Location, DelegationName: e.DelegationName || e.Name, ChecklistName: e.ChecklistName, Active: false }).then(() => refresh(e.Name + ' removed (inactive)')).catch(er => toast(er.message, 'err')));
+async function empRemove(id) { return openLeaving(id, 'remove'); }
+
+/* Someone leaves: Employees → Remove (inactive) or EM dashboard → Delete (for good).
+   Every open task (pending Delegation, pending checklist, recurring checklist) must go to someone else first. */
+async function openLeaving(id, mode) {
+  const e = empById(id) || {};
+  const row = Object.values(S.em || {}).map(r => r && r.rows && r.rows.find(x => x.empId === id)).find(Boolean) || {};
+  const name = e.Name || row.name || id, del = mode === 'delete';
+  const w = await api('api_openWork', id);
+  const open = w.del + w.cl + w.sch;
+  const people = (S.data.employees || []).filter(x => x.Active !== false && String(x.EmpID) !== String(id)).sort((a, b) => String(a.Name).localeCompare(String(b.Name)));
+  const ov = modal(mHead((del ? 'Delete ' : 'Remove ') + esc(name) + (del ? ' permanently' : ''), esc(id)) + `<div class="mdl-b form">
+    <div>${del ? `<b>${esc(name)}</b> is removed from the EM Score, Employees and every list <b>for good</b>.` : `<b>${esc(name)}</b> is set to <b>inactive</b>: no new tasks, no emails. You can activate them again with Edit.`} Their <b>completed</b> tasks stay as history with their name.</div>
+    ${open ? `<div class="cthint warn" style="margin-top:12px"><div><b>Open tasks that will be transferred:</b> ${w.del} pending Delegation task(s) · ${w.cl} pending checklist item(s) · ${w.sch} recurring checklist task(s)${w.sch !== w.schActive ? ` (${w.sch - w.schActive} paused)` : ''}.</div></div>
+      <div class="field" style="margin-top:12px"><label>Transfer all open tasks to *</label><select class="inp" id="lvTo" autofocus><option value="">— choose who takes over —</option>${people.map(p => `<option value="${esc(p.EmpID)}">${esc(p.Name)} · ${esc(p.EmpID)}${p.Location ? ' · ' + esc(EM_LOC_LABEL[p.Location] || p.Location) : ''}</option>`).join('')}</select>
+        <div class="help">They keep the same due dates. Overdue ones count in the new person's EM Score from now on.</div></div>`
+    : '<div class="muted" style="margin-top:10px">No open tasks — nothing to transfer.</div>'}
+    <div class="field" style="margin-top:12px"><label>Reason ${del ? '*' : '<span class="muted" style="font-weight:400">(optional)</span>'}</label><input class="inp" id="lvWhy" placeholder="e.g. left the company on 30 Nov"></div></div>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn o red" id="lvGo">${ic('trash', 'sm')} ${open ? 'Transfer tasks and ' : ''}${del ? 'delete' : 'remove'}</button></div>`);
+  $('#lvGo', ov).addEventListener('click', ev => {
+    const toId = open ? $('#lvTo', ov).value : '', reason = $('#lvWhy', ov).value.trim();
+    if (open && !toId) { toast('Choose who takes over the open tasks.', 'err'); return $('#lvTo', ov).focus(); }
+    if (del && reason.length < 3) { toast('Please write a reason.', 'err'); return $('#lvWhy', ov).focus(); }
+    quiet(busy(ev.currentTarget, async () => {
+      const r = await api('api_employeeLeaving', { empId: id, mode, toId, reason });
+      closeModal();
+      await refresh(r.name + (del ? ' deleted' : ' removed (inactive)') + (r.moved ? ` · ${r.moved.del + r.moved.cl + r.moved.sch} task(s) now with ${r.moved.to}` : ''));
+    }));
+  });
 }
 
 function openEditModal(id) {
@@ -1892,8 +1908,11 @@ function openEmployeeModal(id, fromEm) {
     <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="eSave">Save</button></div>`, { wide: true });
   $('#eSave', ov).addEventListener('click', ev => quiet(busy(ev.currentTarget, async () => {
     const name = $('#eName').value.trim(), renamed = !!id && name !== e.Name;
+    const leaving = !!id && e.Active !== false && !$('#eActive').checked;   // switched off → other edits are saved, then "Remove" asks who takes the tasks
+    if (leaving) $('#eActive').checked = true;
     await api('api_saveEmployee', { _existing: !!id, EmpID: id || '', Name: name, Email: $('#eEmail').value, Phone: $('#ePhone').value, Department: $('#eDept').value, Location: $('#eLoc').value, DelegationName: id && !renamed ? (e.DelegationName || name) : name, ChecklistName: $('#eCl').value, Active: $('#eActive').checked });
     closeModal(); await refresh(!id ? 'Employee added' : renamed ? 'Saved — ' + name + ' is now used everywhere' : 'Saved');
+    if (leaving) await openLeaving(id, 'remove');
   })));
 }
 
