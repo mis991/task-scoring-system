@@ -108,7 +108,7 @@ const EM_ALIAS = { 'zrl sir': 'ID-46' };
  * EM Score counts them under the person's main ID, so both checklists make ONE checklist score (decided 5 Dec 2026).
  * The second ID gets no EM row of its own.
  */
-const EM_SAME_PERSON = { 'ID-36': 'ID-6', 'ID-37': 'ID-9', 'ID-38': 'ID-10', 'ID-39': 'ID-13', 'ID-40': 'ID-23' };
+const EM_SAME_PERSON = { 'ID-36': 'ID-6', 'ID-37': 'ID-9', 'ID-38': 'ID-10', 'ID-39': 'ID-13', 'ID-40': 'ID-23', 'ID-70': 'ID-69' };   // ID-70 = Nausheen in ZV, ID-69 = Nausheen in ALCO (9 Dec 2026)
 function emPersonId_(id) { id = String(id); return EM_SAME_PERSON[id] || id; }
 
 const emKey_ = function (s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); };

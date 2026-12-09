@@ -178,7 +178,8 @@ function emailOwners_(emps) {
 function emailHealth_(e, owners) {
   if (!String(e.Email || '').trim()) return { s: 'missing' };
   if (!isEmail_(e.Email)) return { s: 'invalid' };
-  const others = (owners[String(e.Email).toLowerCase()] || []).filter(function (o) { return String(o.EmpID) !== String(e.EmpID); });
+  // the two IDs of one person (ZV + ALCO, EM_SAME_PERSON) are not "someone else" in the same inbox
+  const others = (owners[String(e.Email).toLowerCase()] || []).filter(function (o) { return String(emPersonId_(o.EmpID)) !== String(emPersonId_(e.EmpID)); });
   if (others.length && String(e.EmailOK) !== 'Shared OK') return { s: 'shared', with: others.map(function (o) { return o.Name; }) };
   return { s: 'ok', shared: others.length ? others.map(function (o) { return o.Name; }) : null };
 }

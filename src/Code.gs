@@ -814,7 +814,7 @@ function api_bootstrap(token) {
   return {
     today: today,
     now: stamp_(new Date()),
-    checklistRoster: CHECKLIST_ROSTER,
+    checklistRoster: checklistRosterLive_(),
     version: APP.VERSION,
     settings: getSettings_(),
     employees: (function () { const all = getEmployees_(); const owners = emailOwners_(all); return all.map(function (e) { const o = empToClient_(e); o.lastMail = byEmp[String(e.EmpID)] || null; o.emailHealth = emailHealth_(e, owners); return o; }); })(),
@@ -842,4 +842,30 @@ function api_bootstrap(token) {
       }),
     },
   };
+}
+
+
+/**
+ * Checklist people per company = the fixed roster (ChecklistRoster.gs) + every active employee added later in Employees
+ * (9 Dec 2026: Nausheen was added but appeared in neither checklist). Company comes from Location: "Alco - …" → ALCO, else ZV.
+ */
+function checklistRosterLive_() {
+  const r = JSON.parse(JSON.stringify(CHECKLIST_ROSTER));
+  const lc = function (x) { return String(x || '').trim().toLowerCase(); };
+  getEmployees_().forEach(function (e) {
+    if (!isActive_(e)) return;
+    const strip = function (x) { return String(x || '').replace(/ \(Alco Office\)$/i, '').trim(); };
+    const raw = strip(e.ChecklistName || e.Name);
+    if (!raw) return;
+    const alias = Object.keys(r.aliases).filter(function (n) { return lc(n) === lc(raw); })[0];
+    const key = alias ? r.aliases[alias] : raw;
+    const co = /^alco/i.test(String(e.Location || '')) ? 'Alco' : 'ZV';
+    // already there under the same name, the full name, or a short first name ("Veena" for "Veena Gawde")
+    const names = [key, raw, strip(e.Name)].map(lc);
+    const known = Object.keys(r.companies[co]).some(function (n) {
+      return names.some(function (x) { return x === lc(n) || x.indexOf(lc(n) + ' ') === 0; });
+    });
+    if (!known) r.companies[co][key] = String(e.Department || '').trim() || 'Other';
+  });
+  return r;
 }

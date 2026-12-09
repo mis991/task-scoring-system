@@ -1262,7 +1262,14 @@ function cpPeople() {
     if (c.status === 'Pending') { if (c.due < today) p.overdue++; else if (c.due === today) p.today++; else p.pending++; }
     else if (c.due >= from && c.due < today) { if (c.status === 'Completed') p.done30++; else if (c.status === 'Not Done') p.missed30++; }
   });
-  return [...m.values()].filter(p => p.tasks || p.paused || p.overdue || p.today || p.pending);
+  // everyone of this checklist (active, Location of this company) is listed — also with no task yet, so one can be added
+  const roster = S.data.checklistRoster.companies[company] || {};
+  (S.data.employees || []).forEach(e => {
+    if (e.Active === false || /^alco/i.test(e.Location || '') !== (company === 'Alco')) return;
+    if (!roster[rosterName(e.ChecklistName || e.Name)]) return;
+    get(String(e.EmpID), e.ChecklistName || e.Name).listed = true;
+  });
+  return [...m.values()].filter(p => p.listed || p.tasks || p.paused || p.overdue || p.today || p.pending);
 }
 VIEWS['cl/people'] = el => {
   if (S.f.clPerson && !cpPeople().some(p => p.id === S.f.clPerson)) S.f.clPerson = '';
