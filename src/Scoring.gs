@@ -1078,3 +1078,34 @@ function emSaveCommit_(f, by) {
     return emCommitToClient_(Object.assign({}, old || {}, rec));
   });
 }
+
+
+/**
+ * EM dashboard → delete an old employee for good (decided 9 Dec 2026: remove the person, keep the history).
+ * The person leaves the EM Score, Employees and every list / dropdown; their completed tasks stay in History.
+ * Only when nothing is left to do: no pending Delegation task, no pending checklist item, no active recurring task.
+ */
+function api_emDeleteEmployee(token, empId, reason) {
+  requireAdmin_(token);
+  const id = String(empId || '').trim();
+  if (!id) throw new Error('Choose a person.');
+  if (String(reason || '').trim().length < 3) throw new Error('Please write a reason.');
+  return withLock_(function () {
+    if (deletedEmpIds_().indexOf(id) >= 0) throw new Error('This person is already deleted.');
+    const e = getEmployee_(id);
+    const name = e ? e.Name : id;
+    const del = readAll_(SHEET.DEL).filter(function (t) { return String(t.EmpID) === id && t.Status === 'Pending'; }).length;
+    const cl = readAll_(SHEET.CL).filter(function (c) { return String(c.EmpID) === id && c.Status === 'Pending'; }).length;
+    const sch = readAll_(SHEET.SCH).filter(function (x) { return String(x.EmpID) === id && (x.Active === true || String(x.Active).toUpperCase() === 'TRUE'); }).length;
+    if (del || cl || sch) {
+      throw new Error(name + ' still has ' + [del ? del + ' pending Delegation task(s)' : '', cl ? cl + ' pending checklist item(s)' : '', sch ? sch + ' active recurring checklist task(s)' : ''].filter(Boolean).join(', ') +
+        '. Give them to someone else (or delete them) first, then delete the person.');
+    }
+    if (e && isActive_(e)) updateObj_(SHEET.EMP, e._row, { Active: false, UpdatedAt: new Date() });
+    const props = PropertiesService.getScriptProperties();
+    props.setProperty('DELETED_EMP_IDS', deletedEmpIds_().concat([id]).join(','));
+    props.setProperty('EM_DIRTY', '1');
+    log_('App', 'EMP_DELETE', id, name + ' · ' + String(reason).trim().slice(0, 300));
+    return { empId: id, name: name };
+  });
+}

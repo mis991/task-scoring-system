@@ -297,7 +297,7 @@ const server = http.createServer(async (req, res) => {
       const user = auth.user(req);
       if (!user || user.role !== 'employee') return send(res, 401, 'application/json', JSON.stringify({ error: 'Sign in to view your workspace.' }));
       if (req.headers['x-requested-with'] !== 'ZVTaskHub') return send(res, 403, 'text/plain', 'Forbidden');
-      const input = JSON.parse(await readBody(req, 4096));
+      const input = JSON.parse(await readBody(req, cfg.MAX_BODY));   // "done" can carry a proof file
       const action = input?.action;
       const periods = ['last', 'week', 'month', 'lastMonth'];
       if (!['tasks', 'score', 'done', 'commits', 'commit'].includes(action) || (action === 'score' && !periods.includes(input.period))) {

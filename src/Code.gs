@@ -395,11 +395,15 @@ function sh_(name) {
 
 function removedEmployee_(id, sheet, record) {
   id = String(id);
+  // deleted from the EM dashboard (api_emDeleteEmployee): gone from Employees and the EM Score; their old tasks stay as history
+  if ((sheet === undefined || sheet === SHEET.EMP) && deletedEmpIds_().indexOf(id) >= 0) return true;
   // Vijay's Delegation and ALCO records retain his original ID. His EM exclusion still applies.
   // All his checklist schedules / items are ALCO Factory (task IDs "AF-…", schedule IDs "S…"), so they are all kept.
   if (id === 'ID-35' && (sheet === SHEET.EMP || sheet === SHEET.DEL || sheet === SHEET.SCH || sheet === SHEET.CL)) return false;
   return ['ID-13', 'ID-35', 'ID-39'].indexOf(id) >= 0;
 }
+function deletedEmpIds_() { return String(getSetting_('DELETED_EMP_IDS', '')).split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
+
 function readAll_(name) {
   const s = sh_(name);
   const cols = COLS[name];

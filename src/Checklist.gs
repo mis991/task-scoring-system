@@ -329,10 +329,15 @@ function api_updateSchedule(token, f) {
     const sig = function (x) { const r = ruleOf_(x); return [r.freq, r.weekdays.join(','), r.monthDay, r.start, r.end].join('|'); };
     if (sig(old) !== sig(rec)) { rec.FixedDates = ''; rec.FixedUntil = ''; }
     updateObj_(SHEET.SCH, row, rec);
-    // pending future occurrences: refresh text / person, then resync dates
+    // pending future occurrences: refresh text / person, then resync dates.
+    // A new person also takes over the overdue (still pending) dates, so the EM Score counts them for the new doer (9 Dec 2026).
+    const personChanged = String(emp.EmpID) !== String(old.EmpID);
     readAll_(SHEET.CL).forEach(function (c) {
-      if (String(c.ScheduleID) === String(f.id) && c.Status === 'Pending' && String(c.DueDay) >= todayYmd_()) {
+      if (String(c.ScheduleID) !== String(f.id) || c.Status !== 'Pending') return;
+      if (String(c.DueDay) >= todayYmd_()) {
         updateObj_(SHEET.CL, c._row, { Task: rec.Task, Name: rec.Name, 'Email of Person Accountable': rec.Email, EmpID: String(emp.EmpID), Department: rec.Department, Freq: rec.Freq });
+      } else if (personChanged) {
+        updateObj_(SHEET.CL, c._row, { Name: rec.Name, 'Email of Person Accountable': rec.Email, EmpID: String(emp.EmpID) });
       }
     });
     syncChecklist_(f.id);
@@ -564,5 +569,32 @@ function api_restoreChecklistItem(token, id) {
     updateObj_(SHEET.CL, row, { Status: back, PrevStatus: '', DeletedAt: '', DeletedReason: '', Remarks: (c.Remarks ? c.Remarks + ' | ' : '') + 'Restored ' + stamp_(new Date()) });
     log_('App', 'CL_RESTORE', id, back);
     return { status: back };
+  });
+}
+
+
+/**
+ * Hands every recurring checklist task and every PENDING checklist item of one person to another (e.g. someone left).
+ * Completed / cancelled items stay with the person who had them (history and their past EM Score do not change).
+ * Server only:  node cli.js run reassignChecklistPerson_ '"ID-35"' '"ID-49"' '"reason"'
+ */
+function reassignChecklistPerson_(fromId, toId, why) {
+  const from = getEmployee_(String(fromId)), to = getEmployee_(String(toId));
+  if (!from || !to) throw new Error('Employee not found.');
+  if (!isActive_(to)) throw new Error(to.Name + ' is inactive.');
+  return withLock_(function () {
+    const name = to.ChecklistName || to.Name, out = { schedules: 0, pending: 0, overdue: 0 }, today = todayYmd_();
+    readAll_(SHEET.SCH).forEach(function (x) {
+      if (String(x.EmpID) !== String(from.EmpID)) return;
+      updateObj_(SHEET.SCH, x._row, { EmpID: String(to.EmpID), Name: name, Email: to.Email, UpdatedAt: new Date() });
+      out.schedules++;
+    });
+    readAll_(SHEET.CL).forEach(function (c) {
+      if (String(c.EmpID) !== String(from.EmpID) || c.Status !== 'Pending') return;
+      updateObj_(SHEET.CL, c._row, { EmpID: String(to.EmpID), Name: name, 'Email of Person Accountable': to.Email });
+      out.pending++; if (String(c.DueDay) < today) out.overdue++;
+    });
+    log_('App', 'CL_REASSIGN', String(from.EmpID) + ' → ' + String(to.EmpID), out.schedules + ' recurring task(s), ' + out.pending + ' pending item(s)' + (why ? ' · ' + why : ''));
+    return out;
   });
 }

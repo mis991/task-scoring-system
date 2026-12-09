@@ -115,7 +115,12 @@ const cookieOf = r => (String(r.headers.get('set-cookie') || '').match(/zvsid=[^
       beforeDone.pending===initial.pending+1 && beforeDone.overdue===initial.overdue && beforeDone.done===initial.done);
     const foreignId = foreign.result?.ids?.[0];
     ok('cannot complete another employee’s task', !!foreignId && (await workspace(sc, { action:'done',type:'del',id:foreignId,empId:'ID-4' })).status === 422);
-    ok('employee can complete their own task', !!own && (await workspace(sc, { action:'done',type:'del',id:own.id })).status === 200);
+    const noProof = own && await workspace(sc, { action:'done',type:'del',id:own.id });
+    ok('a Delegation task cannot be marked done without proof', !!noProof && noProof.status === 422 && /proof/i.test(await noProof.text()));
+    const png = { name:'p.png', mime:'image/png', data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
+    ok('employee can complete their own task', !!own && (await workspace(sc, { action:'done',type:'del',id:own.id,remarks:'done with proof',proof:png })).status === 200);
+    const proofRow = own && ((await (await rpc(dc, 'api_proofList', 'tok', 'del')).json()).result || []).find(x => x.id === own.id);
+    ok('the proof is saved and listed in the Proofs viewer', !!proofRow && !!proofRow.proof && proofRow.remarks === 'done with proof');
     const saved = (await (await workspace(sc, { action:'tasks' })).json()).result.tasks;
     ok('completion is saved and reflected in task list', !!own && saved.some(t=>t.id===own.id && t.done));
     const afterDone = tally(saved);
