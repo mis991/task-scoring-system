@@ -1278,3 +1278,94 @@ function emScoreMailLog_(empId) {
     .map(function (r) { return { at: stamp_(r.SentAt), period: r.Period, from: ymd_(r.PeriodFrom) || String(r.PeriodFrom), to: ymd_(r.PeriodTo) || String(r.PeriodTo), final: r.Final, email: r.Email, by: r.SentBy, status: r.Status, error: r.Error }; })
     .sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
 }
+
+/* =========================================================================
+ * EM Score → "Mail to Director": one email with the scores of the employees ticked in the popup (15 Dec 2026).
+ * The address is kept in the DIRECTOR_EMAIL setting (first: zam@zvsteels.com) and can be changed in the popup.
+ * Every send is logged in ScoreEmails with EmpID "DIRECTOR".
+ * ========================================================================= */
+const EM_DIRECTOR_DEFAULT = 'zam@zvsteels.com';
+
+function emDirectorEmail_(P, rows) {
+  const F = 'font-family:Roboto,Segoe UI,Helvetica,Arial,sans-serif;', org = APP.COMPANY, brand = '#5E35B1';
+  const range = fmtShortY_(P.from) + ' – ' + fmtShortY_(P.to);
+  const running = P.key === 'week' || P.key === 'month';
+  const scored = rows.filter(function (x) { return emNum_(x.final); });
+  const avg = scored.length ? scored.reduce(function (s, x) { return s + x.final; }, 0) / scored.length : 'N/A';
+  const perfect = scored.filter(function (x) { return x.final === 0; }).length, weak = scored.filter(function (x) { return x.final < -50; }).length;
+  const subject = 'EM Score — ' + P.title + ' (' + range + '): ' + rows.length + ' employee' + (rows.length === 1 ? '' : 's') + ', average ' + emMailFmt_(avg);
+  const chip = function (v, big) {
+    return '<span style="' + F + 'display:inline-block;padding:' + (big ? '6px 14px' : '2px 8px') + ';border-radius:' + (big ? '8px' : '10px') + ';background:' + EM_MAIL_COLOR(v) +
+      ';color:#fff;font-size:' + (big ? '20px' : '12px') + ';font-weight:700;white-space:nowrap">' + emMailFmt_(v) + '</span>';
+  };
+  const td = function (c) { return 'style="' + F + 'padding:7px 8px;border-bottom:1px solid #EEEEEE;font-size:12.5px;color:#212121' + (c ? ';text-align:center' : '') + '"'; };
+  const th = function (t, c) { return '<th style="' + F + 'padding:8px;background:#EDE7F6;color:#4527A0;font-size:11.5px;text-align:' + (c ? 'center' : 'left') + '">' + t + '</th>'; };
+  const sorted = rows.slice().sort(function (a, b) {   // worst first, N/A last
+    const av = emNum_(a.final) ? a.final : 1, bv = emNum_(b.final) ? b.final : 1;
+    return av - bv || String(a.name).localeCompare(String(b.name));
+  });
+  const body = sorted.map(function (x, i) {
+    return '<tr><td ' + td(1) + '>' + (i + 1) + '</td><td ' + td() + '><b>' + escHtml_(x.name) + '</b><div style="color:#757575;font-size:11px">' + escHtml_(x.empId) + ' · ' + escHtml_(x.location || '') + '</div></td>' +
+      '<td ' + td(1) + '>' + chip(x.final) + '</td><td ' + td(1) + '>' + emMailFmt_(x.clScore) + '</td><td ' + td(1) + '>' + emMailFmt_(x.fmsScore) + '</td><td ' + td(1) + '>' + emMailFmt_(x.delAvg) + '</td>' +
+      '<td ' + td(1) + '>' + (x.assigned || 0) + '</td><td ' + td(1) + ' style="color:#2E7D32">' + (x.onTime || 0) + '</td><td ' + td(1) + '>' + (x.delayed || 0) + '</td><td ' + td(1) + '>' + (x.pending || 0) + '</td></tr>';
+  }).join('');
+  const html = '<!doctype html><html><body style="margin:0;padding:0;background:#ECEFF1">' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ECEFF1;padding:24px 10px"><tr><td align="center">' +
+    '<table role="presentation" width="760" cellspacing="0" cellpadding="0" style="max-width:760px;width:100%;background:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.12)">' +
+    emailHeader_(brand, 'EM Score report · ' + P.title) +
+    '<tr><td style="padding:24px 24px 4px;' + F + 'font-size:16px;color:#212121">Dear <b>Sir</b>,</td></tr>' +
+    '<tr><td style="padding:6px 24px 14px;' + F + 'font-size:14px;line-height:1.7;color:#424242">Please find below the EM Score of ' + rows.length + ' employee' + (rows.length === 1 ? '' : 's') +
+      ' for <b>' + escHtml_(P.title) + '</b> (' + range + '), lowest score first.' + (running ? ' This period is still running, so the scores can change until it ends.' : '') + '</td></tr>' +
+    '<tr><td style="padding:0 24px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #E0E0E0;border-radius:6px"><tr>' +
+      '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">AVERAGE<div style="margin-top:6px">' + chip(avg, true) + '</div></td>' +
+      '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">EMPLOYEES<div style="margin-top:6px;font-size:20px;font-weight:700;color:#212121">' + rows.length + '</div></td>' +
+      '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">PERFECT (0.00)<div style="margin-top:6px;font-size:20px;font-weight:700;color:#2E7D32">' + perfect + '</div></td>' +
+      '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">BELOW −50<div style="margin-top:6px;font-size:20px;font-weight:700;color:#C62828">' + weak + '</div></td>' +
+    '</tr></table></td></tr>' +
+    '<tr><td style="padding:16px 24px 0"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #EEEEEE;border-radius:6px;border-collapse:separate">' +
+      '<tr>' + th('#', 1) + th('Employee') + th('Final', 1) + th('Checklist', 1) + th('FMS', 1) + th('Delegation', 1) + th('Tasks', 1) + th('On time', 1) + th('Delayed', 1) + th('Pending', 1) + '</tr>' + body + '</table></td></tr>' +
+    '<tr><td style="padding:22px 24px 4px;' + F + 'font-size:14px;line-height:1.6;color:#424242">Warm regards,<br><b>PC Team</b><br><span style="color:#757575">' + escHtml_(org) + '</span></td></tr>' +
+    '<tr><td style="padding:14px 24px 20px;' + F + 'font-size:11.5px;line-height:1.6;color:#9E9E9E;border-top:1px solid #EEEEEE">0.00 = best, −100 = worst. Final = Checklist 40% + FMS 40% + Delegation 20% (no FMS: Checklist 80%; no Checklist: FMS 80%). N/A = no task due in that system.</td></tr>' +
+    '</table></td></tr></table></body></html>';
+  let text = 'Dear Sir,\n\nEM Score of ' + rows.length + ' employee(s) for ' + P.title + ' (' + range + '), lowest first.' + (running ? ' This period is still running.' : '') +
+    '\nAverage ' + emMailFmt_(avg) + ' · Perfect ' + perfect + ' · Below −50: ' + weak + '\n\n';
+  sorted.forEach(function (x, i) {
+    text += (i + 1) + '. ' + x.name + ' (' + x.empId + ') — Final ' + emMailFmt_(x.final) + ' · Checklist ' + emMailFmt_(x.clScore) + ' · FMS ' + emMailFmt_(x.fmsScore) + ' · Delegation ' + emMailFmt_(x.delAvg) +
+      ' · tasks ' + (x.assigned || 0) + ', on time ' + (x.onTime || 0) + ', delayed ' + (x.delayed || 0) + ', pending ' + (x.pending || 0) + '\n';
+  });
+  text += '\nWarm regards,\nPC Team\n' + org;
+  return { subject: subject, html: html, text: text, avg: avg };
+}
+
+/** Preview (opts.send false) or send the director report. rows = EM Score rows ticked in the popup · opts = { send, by, to }. */
+function emDirectorMail_(P, rows, opts) {
+  opts = opts || {};
+  rows = (rows || []).filter(Boolean);
+  const to = String(opts.to || getSetting_('DIRECTOR_EMAIL', EM_DIRECTOR_DEFAULT)).trim();
+  const out = { to: to, saved: getSetting_('DIRECTOR_EMAIL', EM_DIRECTOR_DEFAULT), sent: false };
+  if (!rows.length) throw new Error('Tick at least one employee.');
+  if (!isEmail_(to)) throw new Error('Please enter a valid director email.');
+  const mail = emDirectorEmail_(P, rows);
+  const test = testMode_();
+  out.testTo = test ? test.to : ''; out.subject = mail.subject; out.html = mail.html;
+  if (!opts.send) { out.log = emScoreMailLog_('DIRECTOR'); return out; }
+  ensureSchema_();
+  const row = { SentAt: new Date(), EmpID: 'DIRECTOR', Name: 'Director report · ' + rows.length + ' employee' + (rows.length === 1 ? '' : 's'), Email: test ? test.to + ' (test mode)' : to,
+    Period: P.title, PeriodFrom: P.from, PeriodTo: P.to, Final: emNum_(mail.avg) ? emRound_(mail.avg) : 'N/A', SentBy: String(opts.by || 'App'), Status: 'Sent', Error: '' };
+  try {
+    if (MailApp.getRemainingDailyQuota() < 1) throw new Error('Daily email limit reached — try again tomorrow.');
+    const o = { to: test ? test.to : to, subject: (test ? '[TEST → ' + to + '] ' : '') + mail.subject, htmlBody: mail.html, body: mail.text,
+      name: APP.COMPANY + ' · PC Team', inlineImages: { zvlogo: logoBlob_() } };
+    const adminEmail = getSetting_('ADMIN_EMAIL', '');
+    if (isEmail_(adminEmail)) o.replyTo = adminEmail;
+    MailApp.sendEmail(o);
+  } catch (e) {
+    row.Status = 'Failed'; row.Error = String(e && e.message || e).slice(0, 300);
+  }
+  withLock_(function () { appendRows_(SHEET.SCOREMAIL, [row]); });
+  if (to !== out.saved) { PropertiesService.getScriptProperties().setProperty('DIRECTOR_EMAIL', to); out.saved = to; }   // the address used last is remembered
+  log_(row.SentBy, 'EM_DIRECTOR_MAIL', 'DIRECTOR', P.title + ' · ' + rows.length + ' employees · ' + row.Status + (row.Error ? ' · ' + row.Error : '') + ' → ' + row.Email);
+  if (row.Status !== 'Sent') throw new Error('Email not sent: ' + row.Error);
+  out.sent = true; out.to = row.Email; out.log = emScoreMailLog_('DIRECTOR');
+  return out;
+}

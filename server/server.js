@@ -122,6 +122,15 @@ const SRV = {
     const x = r.rows.find(row => row.empId === String(empId));
     return run('emScoreMail_', [r.period, x, { send: !!(opts && opts.send), by: u ? (u.name || u.email) : 'App' }]);
   },
+  /** EM Score → "Mail to Director": one email with the ticked employees' scores. opts = { send, to }; send false = preview (+ the log). */
+  api_emDirectorMail: async (u, key, empIds, opts) => {
+    if (!EM_KEYS.includes(key)) throw new Error('Choose Last Week, This Week, This Month or Last Month.');
+    const r = withReference(await run('api_emScore', [null, key]), key);
+    const want = new Set((Array.isArray(empIds) ? empIds : []).map(String));
+    const rows = r.rows.filter(row => want.has(String(row.empId)));
+    return run('emDirectorMail_', [r.period, rows, { send: !!(opts && opts.send), to: String((opts && opts.to) || ''), by: u ? (u.name || u.email) : 'App' }]);
+  },
+  api_emDirectorInfo: async () => ({ to: await run('getSetting_', ['DIRECTOR_EMAIL', 'zam@zvsteels.com']), log: await run('emScoreMailLog_', ['DIRECTOR']) }),
   api_fmsApps: u => ({ apps: fmsApps.status(), canEdit: canEditMail(u) }),
   api_fmsAppSetup: async (u, f) => {
     if (!canEditMail(u)) throw new Error('Only the Director or HR can connect an FMS app.');

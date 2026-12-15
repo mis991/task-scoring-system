@@ -344,6 +344,7 @@ const ACTIONS = {
   empRemove: id => empRemove(id),
   emEdit: id => openEmEdit(id),
   emMail: id => openEmMail(id),
+  emDir: () => openEmDirector(),
   proofs: (type, btn) => quiet(busy(btn, async () => openProofs(type, await api('api_proofList', type)))),
   emDel: (id, btn) => quiet(busy(btn, () => openLeaving(id, 'delete'))),
   sendRem: (id, btn) => sendReminders(btn),
@@ -1530,6 +1531,7 @@ function emView(key) {
       rows = rows.filter(inCompany);
       if (S.f.emOnly !== 'all') rows = rows.filter(x => Number(x.assigned) > 0);
       if (S.f.emDept) rows = rows.filter(x => department(x) === S.f.emDept);
+      S.emShown = { key, ids: rows.map(x => x.empId) };   // "Mail to Director" starts with the people on screen ticked
       const scored = r.rows.filter(x => typeof x.final === 'number');
       const avg = scored.length ? scored.reduce((s, x) => s + x.final, 0) / scored.length : 'N/A';
       const best = scored.filter(x => x.final === 0).length, weak = scored.filter(x => x.final < -50).length;
@@ -1548,7 +1550,7 @@ function emView(key) {
       el.innerHTML = `
       <div class="card score-board" data-reference="${!!r.reference}">
         <div class="score-heading"><div><h2>${esc(P.title)} <span>EM Score</span></h2><small>${dmy(P.from)} – ${dmy(P.to)}</small></div>
-        <div class="score-metrics"><span>Average <b>${scChip(avg === 'N/A' ? avg : Math.round(avg * 100) / 100,true)}</b></span><span>Perfect <b>${best}</b></span><span>Below −50% <b>${weak}</b></span>${prBtn('data-act="prEm"')}</div>
+        <div class="score-metrics"><span>Average <b>${scChip(avg === 'N/A' ? avg : Math.round(avg * 100) / 100,true)}</b></span><span>Perfect <b>${best}</b></span><span>Below −50% <b>${weak}</b></span>${prBtn('data-act="prEm"')}<button class="btn o" data-act="emDir" title="Email the scores of the employees you tick to the Director">${ic('mail', 'sm')} Mail to Director</button></div>
         <details class="score-options"><summary>Score details &amp; tools${r.live && r.live.error ? ' · Sync warning' : ''}</summary><div class="score-panel">
         <div class="btns">${r.live && r.live.url ? `<a class="btn o" href="${esc(r.live.url)}" target="_blank" rel="noopener" title="${r.live.error ? esc(r.live.error) : 'Live sheet in Drive' + (r.live.at ? ' · synced ' + esc(r.live.at) : '')}">${ic('file', 'sm')} Live sheet${r.live.error ? ' ⚠' : ''}</a>` : ''}<a class="btn ghost" href="${esc(r.sheetUrl)}" target="_blank" rel="noopener">Database</a><button class="btn o" data-act="emDownload" data-id="${esc(key)}" title="Excel file: score, per system, every task, corrections">${ic('download', 'sm')} Download Excel</button><button class="btn c" data-act="emWrite">${ic('refresh', 'sm')} Update sheet now</button></div>
         ${r.live && r.live.error ? `<p class="score-warning">${esc(r.live.error)}</p>` : ''}
@@ -1875,6 +1877,55 @@ async function openEmMail(id) {
     const s = await api('api_emScoreMail', key, empId, { send: true });
     toast('Score email sent to ' + s.to);
     openEmDetail(id);
+  })));
+}
+
+/* "Mail to Director": tick employees → preview → one email with their scores to the Director (address editable, remembered) */
+async function openEmDirector(sel) {
+  const key = S.emShown && S.emShown.key, r = key && S.em[key];
+  if (!r) return toast('Open an EM Score period first.', 'warn');
+  let info;
+  try { info = await api('api_emDirectorInfo'); } catch (e) { return toast(e.message, 'err'); }
+  const st = sel || { to: info.to, ids: new Set(S.emShown.ids), q: '' };
+  const people = r.rows.filter(x => Number(x.assigned) > 0 || st.ids.has(x.empId)).slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const ov = modal(mHead('Mail to Director', `${esc(r.period.title)} (${dmy(r.period.from)} – ${dmy(r.period.to)}) · tick the employees to include`) + `
+    <div class="mdl-b form">
+      <div class="field"><label>Director email *</label><input class="inp" id="edTo" type="email" value="${esc(st.to)}" placeholder="name@company.com"></div>
+      <div class="field"><label>Employees <span class="faint" id="edCount"></span></label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><div class="inp-ic" style="flex:1;min-width:200px">${ic('search')}<input class="inp outl" id="edQ" placeholder="Search name or ID" value="${esc(st.q)}"></div>
+          <button type="button" class="btn ghost sm" id="edAll">Tick all shown</button><button type="button" class="btn ghost sm" id="edNone">Untick all</button></div>
+        <div id="edList" style="max-height:330px;overflow:auto;border:1px solid var(--line, #E0E0E0);border-radius:8px"></div></div>
+      <div class="sec-t" style="margin-top:12px">Sent to the Director before</div>${emMailLogHtml(info.log)}
+    </div>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="edNext">${ic('mail', 'sm')} Preview email</button></div>`, { wide: true });
+  const shown = () => people.filter(x => has(x.empId + ' ' + x.name + ' ' + x.location, st.q));
+  const draw = () => {
+    $('#edList', ov).innerHTML = shown().map(x => `<label style="display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid var(--line, #EEE);cursor:pointer">
+      <input type="checkbox" class="ck" data-ed="${esc(x.empId)}" ${st.ids.has(x.empId) ? 'checked' : ''}><span style="flex:1"><b style="font-weight:500">${esc(x.name)}</b> <span class="faint" style="font-size:12px">${esc(x.empId)} · ${esc(emGroup(x))}</span></span>${scChip(x.final)}</label>`).join('') || '<div class="muted" style="padding:12px">No employee matches.</div>';
+    $('#edCount', ov).textContent = '· ' + st.ids.size + ' ticked';
+  };
+  draw();
+  $('#edList', ov).addEventListener('change', e => { const c = e.target.closest('[data-ed]'); if (!c) return; c.checked ? st.ids.add(c.dataset.ed) : st.ids.delete(c.dataset.ed); $('#edCount', ov).textContent = '· ' + st.ids.size + ' ticked'; });
+  $('#edQ', ov).addEventListener('input', e => { st.q = e.target.value; draw(); });
+  $('#edAll', ov).addEventListener('click', () => { shown().forEach(x => st.ids.add(x.empId)); draw(); });
+  $('#edNone', ov).addEventListener('click', () => { st.ids.clear(); draw(); });
+  $('#edTo', ov).addEventListener('input', e => { st.to = e.target.value.trim(); });
+  $('#edNext', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => {
+    if (!st.ids.size) return toast('Tick at least one employee.', 'warn');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(st.to)) return toast('Please enter a valid director email.', 'warn');
+    const p = await api('api_emDirectorMail', key, [...st.ids], { send: false, to: st.to });
+    const pv = modal(mHead('Mail to Director', `${st.ids.size} employee${st.ids.size === 1 ? '' : 's'} · ${esc(r.period.title)} (${dmy(r.period.from)} – ${dmy(r.period.to)})`) + `
+      <div class="mdl-b">
+        <dl class="kv"><dt>To</dt><dd>${esc(p.to)}${p.testTo ? ` <span class="st amber">Test mode → goes to ${esc(p.testTo)} only</span>` : ''}</dd><dt>Subject</dt><dd>${esc(p.subject)}</dd></dl>
+        <iframe id="edPrev" title="Email preview" sandbox="" style="width:100%;height:460px;border:1px solid var(--line, #E0E0E0);border-radius:8px;margin-top:10px;background:#ECEFF1"></iframe>
+      </div>
+      <div class="mdl-f"><button class="btn ghost" id="edBack">Back</button><button class="btn c" id="edSend">${ic('send', 'sm')} Send email</button></div>`, { wide: true });
+    $('#edPrev', pv).srcdoc = p.html.replace(/cid:zvlogo/g, (document.querySelector('.brand-logo') || {}).src || '');
+    $('#edBack', pv).addEventListener('click', () => openEmDirector(st));
+    $('#edSend', pv).addEventListener('click', ev => quiet(busy(ev.currentTarget, async () => {
+      const s = await api('api_emDirectorMail', key, [...st.ids], { send: true, to: st.to });
+      closeModal(); toast('Score report sent to ' + s.to);
+    })));
   })));
 }
 

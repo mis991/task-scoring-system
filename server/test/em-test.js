@@ -730,6 +730,18 @@ t('score email: fixed template has the period, final, each system and every late
   assert.ok(/Checklist: -29\.17/.test(m.text) && /Delegation: -25\.00/.test(m.text) && /PC Team/.test(m.text));
 });
 
+t('Mail to Director: ticked employees only, lowest first, average; address checked; default zam@zvsteels.com', () => {
+  const r = run('last', { cl: CL4('ID-41').concat([cl('ID-2', '2026-11-24', '2026-11-24 10:00')]), del: DEL2('ID-41') });
+  const rows = [r.row('ID-2'), r.row('ID-41')];
+  const m = plain(C.emDirectorEmail_(r.period, rows));
+  assert.ok(/^EM Score — Last Week \(23 Nov 2026 – 28 Nov 2026\): 2 employees, average -14\.16$/.test(m.subject), m.subject);
+  assert.ok(m.text.indexOf(rows[1].name) < m.text.indexOf(rows[0].name), 'lowest score first');
+  const p = plain(C.emDirectorMail_(r.period, rows, { send: false }));
+  assert.strictEqual(p.to, 'zam@zvsteels.com');
+  assert.throws(() => C.emDirectorMail_(r.period, rows, { send: false, to: 'not-an-email' }), /valid director email/);
+  assert.throws(() => C.emDirectorMail_(r.period, [], { send: false }), /at least one/);
+});
+
 store.close();
 fs.rmSync(dir, { recursive: true, force: true });
 console.log('\nEM Score engine: all ' + n + ' tests passed');
