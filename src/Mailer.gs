@@ -297,7 +297,7 @@ function flushQueue_(opts) {
         label = u.items[0].v.emp.Name + ' <' + u.items[0].v.emp.Email + '>';
       }
       const to = test ? test.to : u.inbox;
-      const opt = { to: to, subject: (test ? '[TEST → ' + label + '] ' : '') + mail.subject, htmlBody: mail.html, body: mail.text, name: APP.COMPANY + ' · PC Team' };
+      const opt = { to: to, subject: (test ? '[TEST → ' + label + '] ' : '') + mail.subject, htmlBody: mail.html, body: mail.text, name: mail.from || APP.COMPANY + ' · PC Team' };
       opt.inlineImages = { zvlogo: logoBlob_() };   // company logo travels inside the email (cid:zvlogo)
       if (isEmail_(adminEmail)) opt.replyTo = adminEmail;
       if (ccAdmin) opt.cc = adminEmail;
@@ -390,7 +390,7 @@ function api_testEmail(token, empId, kind) {
   const items = tasks.slice(0, 50).map(function (t) { return { q: { Kind: tasks.length > 1 ? nk : kind, EmpID: emp.EmpID, RefID: type === 'cl' ? t['Task ID'] : t.TaskID, Payload: '{}' }, v: { emp: emp, task: t, type: type } }; });
   const inbox = String(emp.Email).trim().toLowerCase();
   const mail = items.length > 1 ? buildDigestEmail_(inbox, items, ctx, { to: to }, false) : buildTaskEmail_(items[0].q, items[0].v, ctx, { to: to });
-  MailApp.sendEmail({ to: to, subject: '[TEST → ' + emp.Name + ' <' + emp.Email + '>] ' + mail.subject, htmlBody: mail.html, body: mail.text, name: APP.COMPANY + ' · PC Team', inlineImages: { zvlogo: logoBlob_() } });
+  MailApp.sendEmail({ to: to, subject: '[TEST → ' + emp.Name + ' <' + emp.Email + '>] ' + mail.subject, htmlBody: mail.html, body: mail.text, name: mail.from || APP.COMPANY + ' · PC Team', inlineImages: { zvlogo: logoBlob_() } });
   const h = emailHealth_(emp, ctx.owners);
   return { to: to, person: emp.Name, subject: mail.subject, emailStatus: h.s, quota: MailApp.getRemainingDailyQuota() };
 }
@@ -437,6 +437,18 @@ function truncate_(s, n) { s = String(s || '').replace(/\s+/g, ' ').trim(); retu
  * Builds the email for ONE queued item from LIVE data.
  * v = {emp, task, type: 'del'|'cl'|'sch'}; test = {to} | null
  */
+/** Who an email is from: Delegation is handled by Novena, the checklists by Shifa. types = ['del', 'cl', ...] */
+const MAIL_OWNER = { del: { name: 'Novena', role: 'Delegation' }, cl: { name: 'Shifa', role: 'Checklist' } };
+function mailOwner_(types) {
+  const del = types.some(function (t) { return t === 'del'; }), cl = types.some(function (t) { return t !== 'del'; });
+  const o = [del ? MAIL_OWNER.del : null, cl ? MAIL_OWNER.cl : null].filter(Boolean);
+  return {
+    from: APP.COMPANY + ' · ' + o.map(function (x) { return x.name + ' (' + x.role + ')'; }).join(' & '),
+    html: o.map(function (x) { return '<b>' + x.name + '</b> · ' + x.role; }).join('<br>'),
+    text: o.map(function (x) { return x.name + ' · ' + x.role; }).join('\n'),
+  };
+}
+
 function buildTaskEmail_(q, v, ctx, test) {
   const F = 'font-family:Roboto,Segoe UI,Helvetica,Arial,sans-serif;';
   const org = APP.COMPANY;
@@ -448,6 +460,7 @@ function buildTaskEmail_(q, v, ctx, test) {
   const due = v.type === 'del' ? ymd_(t.PlannedDate) : v.type === 'cl' ? String(t.DueDay) : '';
   const others = Math.max(0, (ctx.open[String(emp.EmpID)] || 0) - (v.type === 'del' ? 1 : 0));
   const link = empLink_(emp.EmpID);
+  const who = mailOwner_([v.type]);
 
   let subject, label, color, intro, rows = [];
   const row = function (k, val) { rows.push([k, val]); };
@@ -464,7 +477,7 @@ function buildTaskEmail_(q, v, ctx, test) {
     case 'DEL_NUDGE': {
       subject = 'Follow-up: "' + short + '" — ' + (due < ctx.today ? 'pending since ' + fmtShortY_(due) : 'planned ' + fmtShortY_(due));
       label = 'Follow-up'; color = due < ctx.today ? '#C62828' : '#1565C0';
-      intro = 'We are following up on the task below, which is still pending. Kindly complete it at the earliest and mark it as done. If anything is blocking you, please reply to this email.';
+      intro = 'We are following up on the task below, which is still pending. Kindly complete it at the earliest and send the proof to HR, who will mark it as done. If anything is blocking you, please reply to this email.';
       row('Planned date', '<b>' + fmtLong_(due) + '</b>'); row('Status', pill(due));
       break;
     }
@@ -521,19 +534,19 @@ function buildTaskEmail_(q, v, ctx, test) {
     '<tr><td style="padding:14px 18px 2px;' + F + 'font-size:11px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:' + color + '">' + escHtml_(label) + '</td></tr>' +
     '<tr><td style="padding:2px 18px 10px;' + F + 'font-size:16px;font-weight:500;line-height:1.5;color:#212121">' + escHtml_(taskText).replace(/\n/g, '<br>') + '</td></tr>' +
     '<tr><td style="padding:0 18px 14px"><table role="presentation" cellspacing="0" cellpadding="0">' + rowsHtml + '</table></td></tr></table></td></tr>' +
-    (link ? '<tr><td align="center" style="padding:24px 28px 4px"><a href="' + link + '" style="display:inline-block;background:' + (v.type === 'del' ? '#1976D2' : '#F57C00') + ';color:#ffffff;text-decoration:none;' + F + 'font-size:14px;font-weight:600;letter-spacing:1px;text-transform:uppercase;padding:13px 26px;border-radius:4px">Mark as done</a>' +
-      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:10px">Opens your personal task page — ' + (v.type === 'del' ? 'attach a screenshot / proof (required for Delegation tasks).' : 'you can attach a screenshot / proof (optional).') + '</div></td></tr>' : '') +
+    (link ? '<tr><td align="center" style="padding:24px 28px 4px"><a href="' + link + '" style="display:inline-block;background:' + (v.type === 'del' ? '#1976D2' : '#F57C00') + ';color:#ffffff;text-decoration:none;' + F + 'font-size:14px;font-weight:600;letter-spacing:1px;text-transform:uppercase;padding:13px 26px;border-radius:4px">' + (v.type === 'del' ? 'Open my tasks' : 'Mark as done') + '</a>' +
+      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:10px">Opens your personal task page — ' + (v.type === 'del' ? 'Delegation tasks are marked done by HR: once it is finished, send the proof to HR.' : 'you can attach a screenshot / proof (optional).') + '</div></td></tr>' : '') +
     (others && v.type === 'del' ? '<tr><td style="padding:14px 28px 0;' + F + 'font-size:13px;color:#616161;text-align:center">You have ' + others + ' other pending task' + (others > 1 ? 's' : '') + ' — all are listed on your task page.</td></tr>' : '') +
-    '<tr><td style="padding:24px 28px 4px;' + F + 'font-size:14px;color:#424242">With regards,<br><b>PC Team</b> · ' + escHtml_(org) + '</td></tr>' +
+    '<tr><td style="padding:24px 28px 4px;' + F + 'font-size:14px;color:#424242">With regards,<br>' + who.html + '<br>PC Team · ' + escHtml_(org) + '</td></tr>' +
     '<tr><td style="padding:16px 28px 22px;' + F + 'font-size:11.5px;line-height:1.6;color:#9E9E9E;border-top:1px solid #EEEEEE">This email is about one task assigned to ' + escHtml_(name) + '. If it has reached you by mistake, please reply and let us know.</td></tr>' +
     '</table></td></tr></table></body></html>';
 
   let text = (test ? '[TEST MODE — not sent to ' + emp.Email + ']\n\n' : '') + 'Dear ' + name + ',\n\n' + intro + '\n\n' + label.toUpperCase() + '\n' + taskText + '\n';
   rows.forEach(function (r) { text += r[0] + ': ' + String(r[1]).replace(/<[^>]+>/g, '') + '\n'; });
-  if (link) text += '\nMark as done: ' + link + '\n';
+  if (link) text += (v.type === 'del' ? '\nOpen my tasks: ' : '\nMark as done: ') + link + '\n';
   if (others && v.type === 'del') text += '\nYou have ' + others + ' other pending task(s) on your task page.\n';
-  text += '\nWith regards,\nPC Team · ' + org;
-  return { subject: subject, html: html, text: text };
+  text += '\nWith regards,\n' + who.text + '\nPC Team · ' + org;
+  return { subject: subject, html: html, text: text, from: who.from };
 }
 
 /** What one queued item is about (label, colour, due date) — used by the combined shared-inbox email. */
@@ -572,6 +585,7 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
   });
   const n = all.length;
   const isDel = all.every(function (x) { return x.it.v.type === 'del'; }), isCl = all.every(function (x) { return x.it.v.type !== 'del'; });
+  const sender = mailOwner_(all.map(function (x) { return x.it.v.type; }));
   const brand = isCl ? '#F57C00' : '#1976D2', brandDark = isCl ? '#E65100' : '#0D47A1', brandLight = isCl ? '#FFF3E0' : '#E3F2FD';
   const today = ctx.today;
   const over = all.filter(function (x) { return x.inf.due && x.inf.due < today; }).length;
@@ -591,7 +605,7 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
   const intro = onlyNew
     ? 'We hope you are doing well. The following ' + (n > 1 ? 'tasks have' : 'task has') + ' been assigned to you. We request you to kindly plan ' + (n > 1 ? 'them' : 'it') + ' so that ' + (n > 1 ? 'each is' : 'it is') + ' completed on or before the date mentioned.'
     : reminder
-      ? 'We hope you are doing well. This is a gentle reminder regarding the following ' + (n > 1 ? plural(n, 'task') + ', which are' : 'task, which is') + ' still pending. We kindly request you to complete ' + (n > 1 ? 'them' : 'it') + (over || dueToday ? ' at the earliest' + (over ? ', starting with the overdue ' + (over > 1 ? 'ones' : 'one') : '') : ' on or before ' + (n > 1 ? 'their dates' : 'the date mentioned')) + ', and mark ' + (n > 1 ? 'them' : 'it') + ' as done.'
+      ? 'We hope you are doing well. This is a gentle reminder regarding the following ' + (n > 1 ? plural(n, 'task') + ', which are' : 'task, which is') + ' still pending. We kindly request you to complete ' + (n > 1 ? 'them' : 'it') + (over || dueToday ? ' at the earliest' + (over ? ', starting with the overdue ' + (over > 1 ? 'ones' : 'one') : '') : ' on or before ' + (n > 1 ? 'their dates' : 'the date mentioned')) + (isDel ? ', and send the proof to HR, who will mark ' + (n > 1 ? 'them' : 'it') + ' as done.' : ', and mark ' + (n > 1 ? 'them' : 'it') + ' as done.')
       : 'We hope you are doing well. Please find below the latest update on your ' + (n > 1 ? 'tasks' : 'task') + '.';
   const sharedNote = shared ? ' As this email address is shared, each task is listed under the name of the person responsible — kindly act only on the tasks under your own name.' : '';
 
@@ -631,8 +645,8 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
         '<div style="' + F + 'font-size:15px;font-weight:700;color:' + brandDark + ';border-bottom:2px solid ' + brandLight + ';padding-bottom:6px;margin-bottom:10px">For ' + escHtml_(p.name) + ' <span style="font-weight:400;color:#757575;font-size:13px">· ' + plural(p.list.length, 'task') + '</span></div>' +
         table(p.list) + button(p.emp, p.name + ' — open my tasks') + otherNote(p.emp, p.list) + '</td></tr>';
     }).join('')
-    : '<tr><td style="padding:16px 28px 0">' + table(all) + button(people[0].emp, reminder ? 'Open my tasks · mark as done' : 'Open my tasks') +
-      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:8px">Opens your personal task page — mark each task as done there (' + (isDel ? 'attach proof — required for Delegation tasks' : 'attaching proof is optional') + ').</div>' + otherNote(people[0].emp, all) + '</td></tr>';
+    : '<tr><td style="padding:16px 28px 0">' + table(all) + button(people[0].emp, reminder && !isDel ? 'Open my tasks · mark as done' : 'Open my tasks') +
+      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:8px">Opens your personal task page — ' + (isDel ? 'Delegation tasks are marked done by HR: once a task is finished, send the proof to HR.' : isCl ? 'mark each task as done there (attaching proof is optional).' : 'mark checklist tasks as done there (proof optional); Delegation tasks are marked done by HR once you send the proof.') + '</div>' + otherNote(people[0].emp, all) + '</td></tr>';
 
   const who = shared ? andJoin(names) : names[0];
   const banner = test ? '<tr><td style="background:#FFF4E5;padding:10px 28px;' + F + 'font-size:12.5px;color:#663C00;border-bottom:1px solid #FFE0B2">🧪 <b>TEST MODE</b> — this email was NOT sent to ' + escHtml_(shared ? 'the shared inbox' : who) + ' (' + escHtml_(inbox) + '). It was delivered only to ' + escHtml_(test.to) + '.</td></tr>' : '';
@@ -644,7 +658,7 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
     '<tr><td style="padding:26px 28px 4px;' + F + 'font-size:16px;color:#212121">Dear <b>' + escHtml_(who) + '</b>,</td></tr>' +
     '<tr><td style="padding:6px 28px 10px;' + F + 'font-size:14px;line-height:1.7;color:#424242">' + escHtml_(intro + sharedNote) + '</td></tr>' +
     summary + body +
-    '<tr><td style="padding:26px 28px 4px;' + F + 'font-size:14px;line-height:1.6;color:#424242">Thank you for your cooperation and continued support.<br><br>Warm regards,<br><b>PC Team</b><br><span style="color:#757575">' + escHtml_(org) + '</span></td></tr>' +
+    '<tr><td style="padding:26px 28px 4px;' + F + 'font-size:14px;line-height:1.6;color:#424242">Thank you for your cooperation and continued support.<br><br>Warm regards,<br>' + sender.html + '<br><span style="color:#757575">PC Team · ' + escHtml_(org) + '</span></td></tr>' +
     '<tr><td style="padding:16px 28px 22px;' + F + 'font-size:11.5px;line-height:1.6;color:#9E9E9E;border-top:1px solid #EEEEEE;margin-top:14px">' +
     (shared ? 'This inbox (' + escHtml_(inbox) + ') is used by ' + escHtml_(andJoin(names)) + '. ' : 'This email lists only the tasks assigned to ' + escHtml_(who) + '. ') +
     'If something here is not correct, or has reached you by mistake, simply reply to this email and we will fix it.</td></tr>' +
@@ -657,10 +671,10 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
     if (shared) text += '\nFOR ' + p.name.toUpperCase() + '\n'; else text += '\n';
     p.list.forEach(function (x) { text += line(x); });
     const link = empLink_(p.emp.EmpID);
-    if (link) text += (shared ? '  Open my tasks: ' : '\nOpen my tasks / mark as done: ') + link + '\n';
+    if (link) text += (shared ? '  Open my tasks: ' : isDel ? '\nOpen my tasks: ' : '\nOpen my tasks / mark as done: ') + link + '\n';
   });
-  text += '\nThank you for your cooperation and continued support.\n\nWarm regards,\nPC Team\n' + org;
-  return { subject: subject, html: html, text: text };
+  text += '\nThank you for your cooperation and continued support.\n\nWarm regards,\n' + sender.text + '\nPC Team · ' + org;
+  return { subject: subject, html: html, text: text, from: sender.from };
 }
 
 /** Planned time of a checklist item, 12-hour (Office 11:30 PM, Factory 10:59 PM). */

@@ -115,10 +115,13 @@ const cookieOf = r => (String(r.headers.get('set-cookie') || '').match(/zvsid=[^
       beforeDone.pending===initial.pending+1 && beforeDone.overdue===initial.overdue && beforeDone.done===initial.done);
     const foreignId = foreign.result?.ids?.[0];
     ok('cannot complete another employee’s task', !!foreignId && (await workspace(sc, { action:'done',type:'del',id:foreignId,empId:'ID-4' })).status === 422);
-    const noProof = own && await workspace(sc, { action:'done',type:'del',id:own.id });
-    ok('a Delegation task cannot be marked done without proof', !!noProof && noProof.status === 422 && /proof/i.test(await noProof.text()));
     const png = { name:'p.png', mime:'image/png', data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
-    ok('employee can complete their own task', !!own && (await workspace(sc, { action:'done',type:'del',id:own.id,remarks:'done with proof',proof:png })).status === 200);
+    // Delegation is marked done only by HR / Director (15 Dec 2026): the employee is refused even with proof, and gets no Mark done button
+    const byEmp = own && await workspace(sc, { action:'done',type:'del',id:own.id,remarks:'done with proof',proof:png });
+    ok('employee cannot mark their own Delegation task done, even with proof', !!byEmp && byEmp.status === 422 && /HR/.test(await byEmp.text()) && own.canComplete === false);
+    const stillOpen = (await (await workspace(sc, { action:'tasks' })).json()).result.tasks.find(t => t.id === own.id);
+    ok('the refused task stays pending', !!stillOpen && !stillOpen.done);
+    ok('HR / Director can mark it done from the app', !!own && (await rpc(dc, 'api_completeDelegation', 'tok', { taskId:own.id, remarks:'done with proof', proof:png })).status === 200);
     const proofRow = own && ((await (await rpc(dc, 'api_proofList', 'tok', 'del')).json()).result || []).find(x => x.id === own.id);
     ok('the proof is saved and listed in the Proofs viewer', !!proofRow && !!proofRow.proof && proofRow.remarks === 'done with proof');
     const saved = (await (await workspace(sc, { action:'tasks' })).json()).result.tasks;
@@ -126,6 +129,19 @@ const cookieOf = r => (String(r.headers.get('set-cookie') || '').match(/zvsid=[^
     const afterDone = tally(saved);
     ok('saved completion moves exactly one task from pending to completed', afterDone.pending===beforeDone.pending-1 &&
       afterDone.done===beforeDone.done+1 && afterDone.overdue===beforeDone.overdue);
+    // Checklist (15 Dec 2026): the employee answers "Proof? Yes / No" — Yes needs a file, No is done straight away; the dashboard shows the answer
+    for (const name of ['Proof yes test', 'Proof no test']) await rpc(dc, 'api_addSchedule', 'tok', { empId:'ID-1', task:name, freq:'D', start:plannedDate });
+    const clTasks = (await (await workspace(sc, { action:'tasks' })).json()).result.tasks;
+    const clYes = clTasks.find(t => t.task === 'Proof yes test' && t.canComplete), clNo = clTasks.find(t => t.task === 'Proof no test' && t.canComplete);
+    const noChoice = clYes && await workspace(sc, { action:'done', type:'cl', id:clYes.id });
+    ok('checklist done without a Proof Yes / No answer is refused', !!noChoice && noChoice.status === 422 && /Yes or No/.test(await noChoice.text()));
+    const yesNoFile = clYes && await workspace(sc, { action:'done', type:'cl', id:clYes.id, proofChoice:'Yes' });
+    ok('Proof: Yes without a file is refused', !!yesNoFile && yesNoFile.status === 422 && /attach/.test(await yesNoFile.text()));
+    ok('Proof: Yes with a file is saved', !!clYes && (await workspace(sc, { action:'done', type:'cl', id:clYes.id, proofChoice:'Yes', proof:png })).status === 200);
+    ok('Proof: No is done without a file', !!clNo && (await workspace(sc, { action:'done', type:'cl', id:clNo.id, proofChoice:'No', proof:png })).status === 200);
+    const boot = (await (await rpc(dc, 'api_bootstrap', 'tok')).json()).result.checklist;
+    const bYes = boot.find(c => c.id === clYes?.id), bNo = boot.find(c => c.id === clNo?.id);
+    ok('dashboard gets the answer: Yes with its proof, No with none', bYes?.proofChoice === 'Yes' && !!bYes.proof && bNo?.proofChoice === 'No' && !bNo.proof && bNo.status === 'Completed');
     const score = await (await workspace(sc, { action:'score',period:'week',empId:'ID-4' })).json();
     ok('score response contains only an individual score', !!score.result?.period && Object.hasOwn(score.result,'score') && !Object.hasOwn(score.result,'rows'));
     r = await rpc(sc, 'api_emScore');

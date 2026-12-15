@@ -23,7 +23,13 @@ function logins({ db, auth, rt, run, baseUrl, log }) {
   const id = e => String(e.EmpID);
   const mailOf = e => String(e.Email || '').trim().toLowerCase();
   const empUser = (users, e) => users.find(u => u.role === 'employee' && u.empId === id(e));
-  const mainId = e => String(ctx.emPersonId_(id(e)));   // a person listed twice (ZV + ALCO, EM_SAME_PERSON) has ONE login, on the main ID
+  // a person listed twice (ZV + ALCO, EM_SAME_PERSON) has ONE login, on the main ID — unless the main ID has no active Employees
+  // record (Veena ID-66 → ID-25, Tabassum ID-67 → ID-26: old FMS IDs only), then the record itself has the login (12 Dec 2026)
+  const mainId = e => {
+    const m = String(ctx.emPersonId_(id(e)));
+    if (m === id(e)) return m;
+    return ctx.getEmployees_().some(x => id(x) === m && ctx.isActive_(x)) ? m : id(e);
+  };
 
   function usernameFor(e, emps, users) {
     const u = empUser(users, e);

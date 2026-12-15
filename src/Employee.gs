@@ -43,13 +43,8 @@ function samePerson_(a, b) { return String(emPersonId_(a)) === String(emPersonId
 
 function employeeDone_(e, f) {
   const who = 'Employee (' + e.Name + ')';
-  if (f.type === 'del') {
-    // an employee must attach proof to finish a Delegation task (checklist: optional) — decided 9 Dec 2026
-    if (!f.proof || !f.proof.data) throw new Error('Please attach proof (a photo, screenshot or PDF) — it is required to mark a Delegation task done.');
-    const row = findRow_(SHEET.DEL, f.id);
-    const owner = row ? String(getObj_(SHEET.DEL, row).EmpID) : String(e.EmpID);
-    return completeDelegation_(f.id, who, f.remarks, f.proof, samePerson_(owner, e.EmpID) ? owner : e.EmpID);
-  }
+  // Delegation tasks are marked done only from the admin app (HR / Director), never by the employee — decided 15 Dec 2026
+  if (f.type === 'del') throw new Error('Delegation tasks are marked done by HR. Please send your proof to HR once the task is finished.');
   if (f.type === 'cl') {
     const row = findRow_(SHEET.CL, f.id);
     let owner = String(e.EmpID);
@@ -61,7 +56,12 @@ function employeeDone_(e, f) {
       if (!due) throw new Error('This checklist item has no valid due date. Please contact your manager.');
       if (due > todayYmd_()) throw new Error('This checklist item is due on ' + fmtNice_(due) + ' — you can mark it done from that day.');
     }
-    return completeChecklist_(f.id, who, f.remarks, f.proof, owner);
+    // the employee answers "Proof? Yes / No" (15 Dec 2026): Yes → a file is required · No → done without one · shown after the task on the dashboard
+    const choice = String(f.proofChoice || '');
+    if (choice !== 'Yes' && choice !== 'No') throw new Error('Please choose Proof: Yes or No.');
+    const hasFile = !!(f.proof && f.proof.data);
+    if (choice === 'Yes' && !hasFile) throw new Error('You chose Proof: Yes — please attach the proof (a photo, screenshot or PDF).');
+    return completeChecklist_(f.id, who, f.remarks, choice === 'Yes' ? f.proof : null, owner, choice);
   }
   throw new Error('Unknown task type.');
 }
@@ -94,7 +94,7 @@ function employeeWorkspace_(empId, action, input, reference) {
   const owns = row => samePerson_(row.EmpID, e.EmpID);   // both IDs of a person listed twice (ZV + ALCO)
   const today = todayYmd_();
   if (action === 'done') {
-    employeeDone_(e, { type: input.type, id: String(input.id || ''), remarks: String(input.remarks || '').slice(0, 1000), proof: input.proof || null });
+    employeeDone_(e, { type: input.type, id: String(input.id || ''), remarks: String(input.remarks || '').slice(0, 1000), proof: input.proof || null, proofChoice: String(input.proofChoice || '') });
     return { saved: true };
   }
   const scoreOf = (period, ref) => {
@@ -125,9 +125,10 @@ function employeeWorkspace_(empId, action, input, reference) {
   const checklist = readAll_(SHEET.CL);
   const alco = new Set(checklist.filter(c => /^A[OF]-/.test(String(c['Task ID']))).map(c => c.ScheduleID));
   const visible = row => row.Status === 'Pending' || row.Status === 'Completed';
-  const delegation = readAll_(SHEET.DEL).filter(t => owns(t) && visible(t)).map(t => ({
+  const delegation = readAll_(SHEET.DEL).filter(t => owns(t) && (visible(t) || t.Status === 'On Hold')).map(t => ({
     id: String(t.TaskID), type: 'del', source: 'Delegation', task: t.Task, due: ymd_(t.PlannedDate),
-    done: t.Status === 'Completed', completed: ymd_(t.CompletedAt), canComplete: t.Status === 'Pending',
+    done: t.Status === 'Completed', completed: ymd_(t.CompletedAt), canComplete: false,   // only HR / Director mark Delegation done (admin app)
+    held: t.Status === 'On Hold', holdReason: t.Status === 'On Hold' ? String(t.HoldReason || '') : '',
   }));
   const items = checklist.filter(t => owns(t) && visible(t)).map(t => {
     const due = employeeChecklistDue_(t);

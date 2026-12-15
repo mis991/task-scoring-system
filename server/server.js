@@ -101,7 +101,33 @@ function testMail(to, why) {
     body: 'This is a test email from the ZV Task Hub (' + why + ').\n\nIf you can read this, the app can send emails.\n\n' + cfg.BASE_URL,
     htmlBody: '<div style="font:15px Arial,sans-serif;color:#212121;max-width:560px"><p>This is a test email from the <b>ZV Task Hub</b> (' + escapeHelp(why) + ').</p><p>If you can read this, the app can send emails.</p><p style="color:#757575">' + escapeHelp(cfg.BASE_URL) + '</p></div>' });
 }
+const fmsApps = require('./fms-apps').fmsApps({ writeEnv, log });
+rt.ctx.fmsAppFeed_ = id => fmsApps.feed(id);   // Fms.gs reads the web-app FMS rows through this
+/** EM Score of a period exactly as the app shows it: a saved reference report wins when it covers the same dates. */
+function withReference(out, key) {
+  const ref = references[key];
+  if (!ref || ref.period.from !== out.period.from || ref.period.to !== out.period.to) return out;
+  const names = new Map(out.rows.map(row => [row.empId, row.name]));   // a name corrected later is shown in the saved report too
+  const r = { ...ref, sheetUrl: out.sheetUrl, reference: true };
+  r.rows = r.rows.map(row => rt.ctx.applyEmScoreExclusions_(Object.assign(structuredClone(row), names.has(row.empId) ? { name: names.get(row.empId) } : {})));
+  return r;
+}
+const EM_KEYS = ['last', 'week', 'month', 'lastMonth'];
 const SRV = {
+  api_emScoreMailLog: (u, empId) => run('emScoreMailLog_', [String(empId)]),
+  /** EM Score → person → "Send Score Email". opts.send false = preview (+ the log), true = send now and log it. */
+  api_emScoreMail: async (u, key, empId, opts) => {
+    if (!EM_KEYS.includes(key)) throw new Error('Choose Last Week, This Week, This Month or Last Month.');
+    const r = withReference(await run('api_emScore', [null, key]), key);
+    const x = r.rows.find(row => row.empId === String(empId));
+    return run('emScoreMail_', [r.period, x, { send: !!(opts && opts.send), by: u ? (u.name || u.email) : 'App' }]);
+  },
+  api_fmsApps: u => ({ apps: fmsApps.status(), canEdit: canEditMail(u) }),
+  api_fmsAppSetup: async (u, f) => {
+    if (!canEditMail(u)) throw new Error('Only the Director or HR can connect an FMS app.');
+    return fmsApps.setup(u, f);
+  },
+  api_fmsAppTest: (u, id) => fmsApps.retest(id),
   api_logins: () => {
     let testMode = false; try { testMode = !!rt.ctx.testMode_(); } catch (e) { testMode = true; }
     return { rows: lg.list(), job: lg.status(), targets: lg.sendAllTargets().length, testMode, mail: hasMail(), linkDays: lg.LINK_DAYS };
@@ -334,13 +360,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (!EMP_FNS.has(fn) && !authorized(req)) return send(res, 401, 'application/json', JSON.stringify({ error: 'Login required — reload the page.' }));
       try {
+        if ((fn === 'api_fmsStatus' && args[1]) || fn === 'api_emWriteSheets') await fmsApps.refreshFeeds();   // "Read the FMS sheets now": the web apps too
         let out = await run(fn, args);
-        const ref = fn === 'api_emScore' && references[args[1]];
-        if (ref && ref.period.from === out.period.from && ref.period.to === out.period.to) {
-          const names = new Map(out.rows.map(row => [row.empId, row.name]));   // a name corrected later is shown in the saved report too
-          out = { ...ref, sheetUrl: out.sheetUrl, reference: true };
-          out.rows = out.rows.map(row => rt.ctx.applyEmScoreExclusions_(Object.assign(structuredClone(row), names.has(row.empId) ? { name: names.get(row.empId) } : {})));
-        }
+        if (fn === 'api_emScore') out = withReference(out, args[1]);
         return send(res, 200, 'application/json', JSON.stringify({ ok: true, result: out === undefined ? null : out }));
       } catch (e) {
         const msg = String((e && e.message) || e);
@@ -400,6 +422,7 @@ async function tick() {
       lastQueue = Date.now();
       help.retry();
       try { await google.prefetch(lastReads); } catch (e) { log('warn', 'prefetch: ' + e.message); }
+      try { await fmsApps.refreshFeeds(); } catch (e) { log('warn', 'FMS apps: ' + e.message); }
       google.record(true);
       try { await job('queueJob', 'queueJob'); } finally { const r = google.record(false); if (r && r.size) lastReads = r; }
     }

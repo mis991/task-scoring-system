@@ -186,6 +186,7 @@ function clToClient_(c) {
     actual: stamp_(c.Actual), status: c.Status, sch: String(c.ScheduleID), onTime: c.OnTime || '',
     delay: c.DelayDays === '' ? '' : Number(c.DelayDays), by: c.CompletedBy || '', proof: c.ProofURL || '', remarks: c.Remarks || '',
     movedFrom: c.MovedFrom ? String(c.MovedFrom) : '', deleted: stamp_(c.DeletedAt), deletedReason: c.DeletedReason || '', prevStatus: c.PrevStatus || '',
+    proofChoice: c.ProofChoice || '',
   };
 }
 
@@ -293,7 +294,10 @@ function api_previewSchedule(token, f) {
   const today = todayYmd_();
   const from = r.start > today ? r.start : today;
   const hol = holidaySet_();
-  const dates = occurrences_(r, from, addDays_(from, r.freq === 'Y' || r.freq === 'H' ? 800 : 400), hol).slice(0, 6);
+  // preview (9 Dec 2026: was 6 dates): Monthly / Quarterly / Half-yearly / Yearly → every date of the next 12 months;
+  // Daily / Weekly / Fortnightly → the next 12 dates (a whole year of them would be too long a list)
+  const longRule = ['M', 'Q', 'H', 'Y'].indexOf(r.freq) >= 0;
+  const dates = occurrences_(r, from, addDays_(from, longRule ? 364 : 400), hol).slice(0, longRule ? 13 : 12);
   return { desc: describeRule_(r), dates: dates };
 }
 
@@ -434,7 +438,8 @@ function restoreSchItems_(id) {
   return n;
 }
 
-function completeChecklist_(id, by, remarks, proof, mustBeEmpId) {
+/** proofChoice = the employee's Yes / No answer (workspace); from the admin app it is 'Yes' when a proof is attached, else blank */
+function completeChecklist_(id, by, remarks, proof, mustBeEmpId, proofChoice) {
   let row = findRow_(SHEET.CL, id);
   if (!row) throw new Error('Checklist task not found.');
   let c = getObj_(SHEET.CL, row);
@@ -452,6 +457,7 @@ function completeChecklist_(id, by, remarks, proof, mustBeEmpId) {
     updateObj_(SHEET.CL, row, {
       Actual: now, Status: 'Completed', OnTime: delay <= 0 ? 'Yes' : 'No', DelayDays: Math.max(0, delay),
       CompletedBy: by, ProofURL: proofFile ? proofFile.getUrl() : '', Remarks: String(remarks || '').slice(0, 1000),
+      ProofChoice: proofChoice || (proofFile ? 'Yes' : ''),
     });
     log_(by, 'CL_DONE', id, (delay <= 0 ? 'on time' : delay + ' day(s) late'));
     return clToClient_(getObj_(SHEET.CL, row));
@@ -470,7 +476,7 @@ function api_reopenChecklist(token, id) {
     if (!row) throw new Error('Not found.');
     const c = getObj_(SHEET.CL, row);
     if (c.Status !== 'Completed') throw new Error('Only completed items can be reopened.');
-    updateObj_(SHEET.CL, row, { Actual: '', Status: 'Pending', OnTime: '', DelayDays: '', CompletedBy: '', Remarks: (c.Remarks ? c.Remarks + ' | ' : '') + 'Reopened ' + stamp_(new Date()) });
+    updateObj_(SHEET.CL, row, { Actual: '', Status: 'Pending', OnTime: '', DelayDays: '', CompletedBy: '', ProofChoice: '', Remarks: (c.Remarks ? c.Remarks + ' | ' : '') + 'Reopened ' + stamp_(new Date()) });
     log_('App', 'CL_REOPEN', id, '');
     return true;
   });
@@ -587,7 +593,7 @@ function openWork_(empId) {
   const ids = personIds_(empId), mine = function (x) { return ids.indexOf(String(x.EmpID)) >= 0; };
   const sch = readAll_(SHEET.SCH).filter(mine);
   return {
-    del: readAll_(SHEET.DEL).filter(function (t) { return mine(t) && t.Status === 'Pending'; }).length,
+    del: readAll_(SHEET.DEL).filter(function (t) { return mine(t) && (t.Status === 'Pending' || t.Status === 'On Hold'); }).length,
     cl: readAll_(SHEET.CL).filter(function (c) { return mine(c) && c.Status === 'Pending'; }).length,
     sch: sch.length, schActive: sch.filter(function (x) { return x.Active === true || String(x.Active).toUpperCase() === 'TRUE'; }).length,
   };
@@ -610,7 +616,7 @@ function transferWork_(fromId, toId, why) {
   const dn = to.DelegationName || to.Name, cn = to.ChecklistName || to.Name;
   if (openWorkCount_(openWork_(from.EmpID)) && !isEmail_(to.Email)) throw new Error(to.Name + ' has no valid email. Add it in Employees first.');
   readAll_(SHEET.DEL).forEach(function (t) {
-    if (!mine(t) || t.Status !== 'Pending') return;
+    if (!mine(t) || (t.Status !== 'Pending' && t.Status !== 'On Hold')) return;   // held tasks move too, still on hold
     updateObj_(SHEET.DEL, t._row, { EmpID: to.EmpID, Name: to.Name, DelegationName: dn, Phone: to.Phone, Email: to.Email, ReminderSentAt: '' });
     out.del++;
   });
