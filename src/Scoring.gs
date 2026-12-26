@@ -194,10 +194,10 @@ function emStats_(n) {
 }
 
 /** FMS systems (80%) and every system's name. */
-const EM_FMS_ONLY = ['d2c', 'hiring', 'firing', 'srej', 'prej', 'scot', 'crms', 'pms'];   // + PMS (Lovable) 12 Dec 2026   // + SCOT app 11 Dec 2026;   // the FMS sheets (Fms.gs); Sales / Purchase Rejection added 7 Dec 2026
+const EM_FMS_ONLY = ['d2c', 'hiring', 'firing', 'srej', 'prej', 'scot', 'crms', 'pms', 'ind', 'sysc'];   // + Induction app, System Creation FMS 26 Dec 2026   // + PMS (Lovable) 12 Dec 2026   // + SCOT app 11 Dec 2026;   // the FMS sheets (Fms.gs); Sales / Purchase Rejection added 7 Dec 2026
 const EM_FMS_SYS = ['cl'].concat(EM_FMS_ONLY);
 const EM_SYS = EM_FMS_SYS.concat(['del']);
-const EM_SYS_NAME = { cl: 'PC Checklist', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', scot: 'SCOT', crms: 'CRMS', pms: 'PMS (Lovable)', del: 'Delegation' };
+const EM_SYS_NAME = { cl: 'PC Checklist', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', scot: 'SCOT', crms: 'CRMS', pms: 'PMS (Lovable)', ind: 'Induction FMS', sysc: 'System Creation FMS', del: 'Delegation' };
 
 /** Locations scored on Delegation only. */
 function emNoFms_(loc) { return loc === 'Delegation'; }   // AI Automation is scored like Office (decided 5 Dec 2026)
@@ -842,8 +842,9 @@ function api_emWriteSheets(token) {
 const EM_HEAD = ['EmpID', 'Name', 'Location', 'Final Score', 'Checklist + FMS (80%)', 'Delegation (20%)', 'Number of Tasks Assigned', 'Number of Tasks Completed', 'Status',
   'Checklist WC', 'Checklist WOT', 'D2C WC', 'D2C WOT', 'Hiring WC', 'Hiring WOT', 'Firing WC', 'Firing WOT', 'Delegation WC', 'Delegation WOT',
   'Checklist Score', 'FMS Score', 'On Time', 'Delayed', 'Pending',
-  'Sales Rejection WC', 'Sales Rejection WOT', 'Purchase Rejection WC', 'Purchase Rejection WOT', 'SCOT WC', 'SCOT WOT', 'CRMS WC', 'CRMS WOT', 'PMS WC', 'PMS WOT'];   // 29–32 on 11 Dec 2026, 33–34 on 12 Dec 2026;   // columns 1–19 keep their place; 20–24 added 4 Dec 2026, 25–28 on 7 Dec 2026
-const EM_HEAD_SCORE = [3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33];
+  'Sales Rejection WC', 'Sales Rejection WOT', 'Purchase Rejection WC', 'Purchase Rejection WOT', 'SCOT WC', 'SCOT WOT', 'CRMS WC', 'CRMS WOT', 'PMS WC', 'PMS WOT',
+  'Induction WC', 'Induction WOT', 'System Creation WC', 'System Creation WOT'];   // 35–38 on 26 Dec 2026, 29–32 on 11 Dec 2026, 33–34 on 12 Dec 2026;   // columns 1–19 keep their place; 20–24 added 4 Dec 2026, 25–28 on 7 Dec 2026
+const EM_HEAD_SCORE = [3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37];
 const EM_HEAD_SYS = ['cl', 'd2c', 'hiring', 'firing', 'del'];   // systems in columns 10–19 (in this order); later systems are appended at the end   // 0-based columns holding scores (red when negative)
 
 /** Never write into the original EM Scoring Dashboard (it is read only). */
@@ -1036,11 +1037,11 @@ function emWriteAbout_(ss) {
     ['ZV Steels — EM Score (live)'],
     ['Written automatically by ZV Task Hub. Changes made here are overwritten — correct data in the app.'],
     [''],
-    ['HOW EACH SYSTEM IS SCORED  (systems: PC Checklist, D2C FMS, Hiring & Induction, Firing FMS, Sales Rejection FMS, Purchase Rejection FMS, SCOT, CRMS, Delegation)'],
+    ['HOW EACH SYSTEM IS SCORED  (systems: PC Checklist, D2C FMS, Hiring & Induction, Firing FMS, Sales Rejection FMS, Purchase Rejection FMS, SCOT, CRMS, PMS, Induction FMS, System Creation FMS, Delegation)'],
     ['Work Completion = ROUND(tasks completed ÷ tasks planned × 100 − 100, 2)'],
     ['Work Done On Time = ROUND(tasks done at / before the planned date AND time ÷ tasks completed × 100 − 100, 2)  (N/A when nothing was done)'],
     ['System score = (Work Completion + Work Done On Time) ÷ 2   (an N/A on-time counts as 0, so nothing done = −50)'],
-    ['Checklist score = the PC Checklist score · FMS score = AVERAGE of the person’s D2C / Hiring / Firing / Sales Rejection / Purchase Rejection / SCOT / CRMS scores (the ones with steps in that period)'],
+    ['Checklist score = the PC Checklist score · FMS score = AVERAGE of the person’s D2C / Hiring / Firing / Sales Rejection / Purchase Rejection / SCOT / CRMS / PMS / Induction / System Creation scores (the ones with steps in that period)'],
     ['Delegation (20%) = the Delegation system score'],
     ['Delegation: a week-shifted task (REVISE) counts as assigned and NOT done in the week it was due; the new date is scored again. Tasks of the old Delegation app marked done count as done on time on their planned date (the old app kept no completion day).'],
     ['Final Score = Checklist 40% + FMS 40% + Delegation 20%  ·  Checklist + Delegation or FMS + Delegation → 80% / 20%  ·  Checklist + FMS → 50% / 50%  ·  only one part → that one  ·  location Delegation → Delegation only'],
@@ -1058,7 +1059,7 @@ function emWriteAbout_(ss) {
     [''],
     ['WHERE THE NUMBERS COME FROM'],
     ['PC Checklist (Office, Factory, ALCO Office, ALCO Factory) + Delegation: this app (every task, every minute).'],
-    ['D2C FMS (Veena, Tabassum, Sarika), Hiring & Induction, Firing FMS (Tasneem), Sales / Purchase Rejection FMS (Avishkar): every step of their FMS Google Sheets, read (never changed) every 10 minutes. SCOT: every step of the SCOT app (Jennie, Kashmira, the salespeople), read every 10 minutes. CRMS: every order step of the CRMS app, by the person named on the step, read every 10 minutes.'],
+    ['D2C FMS (Veena, Tabassum, Sarika), Hiring & Induction, Firing FMS (Tasneem), Sales / Purchase Rejection FMS (Avishkar): every step of their FMS Google Sheets, read (never changed) every 10 minutes. SCOT: every step of the SCOT app (Jennie, Kashmira, the salespeople), read every 10 minutes. CRMS: every order step of the CRMS app, by the person named on the step, read every 10 minutes. Induction FMS (Tasneem) and System Creation FMS (the assigned person; Testing & UAT = the requester): every step of the two apps, read every 10 minutes.'],
     ['Manual corrections are listed in "EM Corrections" with the reason; the EmpID cell of a corrected person is purple.'],
     [''],
     ['Tabs: EM Score (Last Week) · EM Score (This Week) · EM Score (This Month) · EM Score (Last Month) · EM Score Detail · EM Corrections'],
@@ -1255,7 +1256,7 @@ function emScoreMail_(P, x, opts) {
   try {
     if (MailApp.getRemainingDailyQuota() < 1) throw new Error('Daily email limit reached — try again tomorrow.');
     const o = { to: test ? test.to : emp.Email, subject: (test ? '[TEST → ' + emp.Name + ' <' + emp.Email + '>] ' : '') + mail.subject, htmlBody: mail.html, body: mail.text,
-      name: APP.COMPANY + ' · PC Team', inlineImages: { zvlogo: logoBlob_() } };
+      name: EM_MAIL_FROM, inlineImages: { zvlogo: logoBlob_() } };
     const adminEmail = getSetting_('ADMIN_EMAIL', '');
     if (isEmail_(adminEmail)) o.replyTo = adminEmail;
     MailApp.sendEmail(o);
@@ -1285,10 +1286,15 @@ function emScoreMailLog_(empId) {
  * Every send is logged in ScoreEmails with EmpID "DIRECTOR".
  * ========================================================================= */
 const EM_DIRECTOR_DEFAULT = 'zam@zvsteels.com';
+/** Sender name on the EM Score emails (to employees and to the director) */
+const EM_MAIL_FROM = 'PC Team - Shifa';
 
 function emDirectorEmail_(P, rows) {
   const F = 'font-family:Roboto,Segoe UI,Helvetica,Arial,sans-serif;', org = APP.COMPANY, brand = '#5E35B1';
   const range = fmtShortY_(P.from) + ' – ' + fmtShortY_(P.to);
+  // each name opens that person's detailed score in the app (sign-in first if needed)
+  const base = webAppUrl_();
+  const link = function (x) { return base ? base + '?em=' + encodeURIComponent(P.key) + '&emp=' + encodeURIComponent(x.empId) + '&from=' + encodeURIComponent(P.from) : ''; };
   const running = P.key === 'week' || P.key === 'month';
   const scored = rows.filter(function (x) { return emNum_(x.final); });
   const avg = scored.length ? scored.reduce(function (s, x) { return s + x.final; }, 0) / scored.length : 'N/A';
@@ -1305,7 +1311,9 @@ function emDirectorEmail_(P, rows) {
     return av - bv || String(a.name).localeCompare(String(b.name));
   });
   const body = sorted.map(function (x, i) {
-    return '<tr><td ' + td(1) + '>' + (i + 1) + '</td><td ' + td() + '><b>' + escHtml_(x.name) + '</b><div style="color:#757575;font-size:11px">' + escHtml_(x.empId) + ' · ' + escHtml_(x.location || '') + '</div></td>' +
+    const u = link(x), nm = '<b>' + escHtml_(x.name) + '</b>';
+    return '<tr><td ' + td(1) + '>' + (i + 1) + '</td><td ' + td() + '>' + (u ? '<a href="' + escHtml_(u) + '" style="color:' + brand + ';text-decoration:none">' + nm + ' <span style="font-size:11px;font-weight:400;text-decoration:underline">details ›</span></a>' : nm) +
+      '<div style="color:#757575;font-size:11px">' + escHtml_(x.empId) + ' · ' + escHtml_(x.location || '') + '</div></td>' +
       '<td ' + td(1) + '>' + chip(x.final) + '</td><td ' + td(1) + '>' + emMailFmt_(x.clScore) + '</td><td ' + td(1) + '>' + emMailFmt_(x.fmsScore) + '</td><td ' + td(1) + '>' + emMailFmt_(x.delAvg) + '</td>' +
       '<td ' + td(1) + '>' + (x.assigned || 0) + '</td><td ' + td(1) + ' style="color:#2E7D32">' + (x.onTime || 0) + '</td><td ' + td(1) + '>' + (x.delayed || 0) + '</td><td ' + td(1) + '>' + (x.pending || 0) + '</td></tr>';
   }).join('');
@@ -1315,7 +1323,7 @@ function emDirectorEmail_(P, rows) {
     emailHeader_(brand, 'EM Score report · ' + P.title) +
     '<tr><td style="padding:24px 24px 4px;' + F + 'font-size:16px;color:#212121">Dear <b>Sir</b>,</td></tr>' +
     '<tr><td style="padding:6px 24px 14px;' + F + 'font-size:14px;line-height:1.7;color:#424242">Please find below the EM Score of ' + rows.length + ' employee' + (rows.length === 1 ? '' : 's') +
-      ' for <b>' + escHtml_(P.title) + '</b> (' + range + '), lowest score first.' + (running ? ' This period is still running, so the scores can change until it ends.' : '') + '</td></tr>' +
+      ' for <b>' + escHtml_(P.title) + '</b> (' + range + '), lowest score first.' + (base ? ' Click a name to see that person\'s detailed score.' : '') + (running ? ' This period is still running, so the scores can change until it ends.' : '') + '</td></tr>' +
     '<tr><td style="padding:0 24px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #E0E0E0;border-radius:6px"><tr>' +
       '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">AVERAGE<div style="margin-top:6px">' + chip(avg, true) + '</div></td>' +
       '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">EMPLOYEES<div style="margin-top:6px;font-size:20px;font-weight:700;color:#212121">' + rows.length + '</div></td>' +
@@ -1331,7 +1339,7 @@ function emDirectorEmail_(P, rows) {
     '\nAverage ' + emMailFmt_(avg) + ' · Perfect ' + perfect + ' · Below −50: ' + weak + '\n\n';
   sorted.forEach(function (x, i) {
     text += (i + 1) + '. ' + x.name + ' (' + x.empId + ') — Final ' + emMailFmt_(x.final) + ' · Checklist ' + emMailFmt_(x.clScore) + ' · FMS ' + emMailFmt_(x.fmsScore) + ' · Delegation ' + emMailFmt_(x.delAvg) +
-      ' · tasks ' + (x.assigned || 0) + ', on time ' + (x.onTime || 0) + ', delayed ' + (x.delayed || 0) + ', pending ' + (x.pending || 0) + '\n';
+      ' · tasks ' + (x.assigned || 0) + ', on time ' + (x.onTime || 0) + ', delayed ' + (x.delayed || 0) + ', pending ' + (x.pending || 0) + '\n' + (link(x) ? '   Details: ' + link(x) + '\n' : '');
   });
   text += '\nWarm regards,\nPC Team\n' + org;
   return { subject: subject, html: html, text: text, avg: avg };
@@ -1355,7 +1363,7 @@ function emDirectorMail_(P, rows, opts) {
   try {
     if (MailApp.getRemainingDailyQuota() < 1) throw new Error('Daily email limit reached — try again tomorrow.');
     const o = { to: test ? test.to : to, subject: (test ? '[TEST → ' + to + '] ' : '') + mail.subject, htmlBody: mail.html, body: mail.text,
-      name: APP.COMPANY + ' · PC Team', inlineImages: { zvlogo: logoBlob_() } };
+      name: EM_MAIL_FROM, inlineImages: { zvlogo: logoBlob_() } };
     const adminEmail = getSetting_('ADMIN_EMAIL', '');
     if (isEmail_(adminEmail)) o.replyTo = adminEmail;
     MailApp.sendEmail(o);

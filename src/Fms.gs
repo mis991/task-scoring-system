@@ -13,6 +13,9 @@
  *   a Note so they can be listed on the EM page instead of being skipped silently.
  */
 
+/** First planned day scored from the Induction app; the Hiring sheet's after-joining steps count up to the day before (26 Dec 2026). */
+const FMS_INDUCTION_FROM = '2026-12-26';
+
 /** Veena's and Tabassum's sheets have the same layout. */
 const FMS_D2C_STEPS = [
   ['Intimation to sales person', 'Q', 'R'],
@@ -45,7 +48,9 @@ const FMS_SOURCES = [
   { sys: 'hiring', name: 'Hiring & Induction', empId: 'ID-9', doer: 'Tasneem', id: '1TW8xxWnY-ncDC3LfF0IxOsqXq7zzm7J9R_THU6iL348', tab: 'FMS', firstRow: 10, createdCol: 'B',
     steps: fmsEvery_('V', 4, ['Identify Hiring Need', 'Draft JD', 'Post Job Advertisement', 'Shortlist', 'Initial HR Interview', 'Technical Interview',
       'Evaluate Feedback', 'Final Interview', 'Hiring Decision', 'Extend Job Offer', 'Candidate Accepts', 'Onboard New Employee', 'Whatsapp',
-      'Give Joining Letter', 'Orientation', 'Collect Documents', 'Training from Senior', 'Create Tally', 'Employee training']) },
+      'Give Joining Letter', 'Orientation', 'Collect Documents', 'Training from Senior', 'Create Tally', 'Employee training']),
+    // from this day the steps after joining are scored from the Induction app (FMS_APP_SOURCES 'ind'), not from this sheet: a joinee must not count twice
+    until: { date: FMS_INDUCTION_FROM, steps: ['Onboard New Employee', 'Whatsapp', 'Give Joining Letter', 'Orientation', 'Collect Documents', 'Training from Senior', 'Create Tally', 'Employee training'] } },
   { sys: 'firing', name: 'Firing FMS', empId: 'ID-9', doer: 'Tasneem', id: '1BsJj36WYkbAahZFjGFtQBwE9E-R8vFkqWu8JtD2X99c', tab: 'FMS', firstRow: 10, createdCol: 'B',
     steps: fmsEvery_('M', 4, ['Resignation & Acknowledgement', 'Exit Interview', 'Clearance & Handover', 'Final Settlement', 'Documentation & Records Update',
       'Exit Formalities Completion', 'Feedback to directors', 'Send Email to customers', 'Whatsapp']) },   // last = "Submit Resignation letter to MD", called Whatsapp in the scoring sheet
@@ -70,7 +75,7 @@ const FMS_SOURCES = [
     ] },
 ];
 
-const FMS_SYS_NAME = { d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', scot: 'SCOT', crms: 'CRMS', pms: 'PMS (Lovable)' };
+const FMS_SYS_NAME = { d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', scot: 'SCOT', crms: 'CRMS', pms: 'PMS (Lovable)', ind: 'Induction FMS', sysc: 'System Creation FMS' };
 
 /**
  * FMS web apps (Lovable / Emergent) with a read-only export link (server/fms-apps.js reads them every 10 minutes and hands the
@@ -79,6 +84,14 @@ const FMS_SYS_NAME = { d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Fi
  * Connected 11 Dec 2026: SCOT ("Jennie" = Jennifer; "Sachin" = Sachin Vadak, confirmed by MIS).
  */
 const FMS_APP_SOURCES = [
+  // Two apps on this same server, read by the FMS bridge (server/deploy/fms-bridge, 26 Dec 2026).
+  // Induction: the app names no person ("HR Department") → Tasneem, ZV joinees on her ZV record, Alco joinees on her ALCO record; RocketCorp is not read.
+  // from = steps planned before this day are not taken: the Hiring sheet scored them (its `until`).
+  { sys: 'ind', app: 'INDUCTION', name: 'Induction FMS', doer: 'Tasneem', empId: 'app', from: FMS_INDUCTION_FROM,
+    alias: { 'hr (zv office)': 'ID-9', 'hr (alco office)': 'ID-37' } },
+  // System Creation: every step belongs to the person the app shows (the assignee; Testing & UAT = the requester)
+  { sys: 'sysc', app: 'SYSFMS', name: 'System Creation FMS', doer: 'by name in the app', empId: 'app',
+    alias: { 'saransh gupta': 'ID-41', 'mehtab': 'ID-42' } },
   // Only "Follow-up (Call)" is scored (audit 11 Dec 2026): "Enquiry Received" is ticked automatically a few ms after its planned time, and the six
   // pipeline stages all get planned = the enquiry's creation time (no real deadline). Re-enable them once the app gives each stage its own deadline.
   { sys: 'scot', app: 'SCOT', name: 'SCOT', doer: 'by name in the app', empId: 'app',
@@ -151,6 +164,7 @@ function fmsReadApp_(src, now) {
     if (!r || String(r.status || '').toLowerCase() === 'cancelled') return;
     if ((src.skipSteps || []).indexOf(String(r.step || '').trim().toLowerCase()) >= 0) return;
     const p = asD(r.planned_at), a = asD(r.actual_at);
+    if (src.from && p instanceof Date && ymd_(p) < src.from) return;
     const machine = String(r.step || '').trim().split(/\s+/)[0].toLowerCase();
     const doers = src.machineDoers ? (src.machineDoers[machine] || []).slice()
       : String(r.doer || '').split(/\s*[,&\/]\s*/).filter(String).filter(function (n) { return (src.skip || []).indexOf(n.toLowerCase()) < 0; });
@@ -246,6 +260,7 @@ function fmsReadSource_(src, now, hol) {
     steps.forEach(function (st, k) {
       const p = fmsDate_(r[st.p]), a = fmsDate_(r[st.a]);
       if (p.blank && a.blank) return;   // step not reached yet
+      if (src.until && p.d && ymd_(p.d) >= src.until.date && src.until.steps.indexOf(st.name) >= 0) return;   // scored from the app that replaced it
       const notes = [];
       if (p.bad) notes.push('planned date not readable: "' + p.bad.slice(0, 40) + '"');
       if (a.bad) notes.push('done date not readable: "' + a.bad.slice(0, 40) + '"');

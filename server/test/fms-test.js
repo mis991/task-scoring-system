@@ -43,6 +43,31 @@ const serial = (y, m, d, h, mi) => (Date.UTC(y, m - 1, d, h || 0, mi || 0) / 864
 let n = 0;
 const t = (name, fn) => { fn(); n++; console.log('ok', n, name); };
 
+/* ---------- FMS bridge files ---------- */
+t('bridge files: missing = not read, error / stale / broken = error, good = rows', () => {
+  const { readLocal } = require('../fms-apps'), { check } = require('../deploy/fms-bridge/fms-bridge');
+  const d = path.join(dir, 'bridge'), now = Date.parse('2026-12-28T10:00:00Z'), put = x => fs.writeFileSync(path.join(d, 'SYSFMS.json'), typeof x === 'string' ? x : JSON.stringify(x));
+  fs.mkdirSync(d); process.env.FMS_BRIDGE_DIR = d;
+  try {
+    assert.strictEqual(readLocal('SYSFMS', now), null);
+    put({ at: '2026-12-28T09:58:00Z', rows: [1] }); assert.deepStrictEqual(readLocal('SYSFMS', now).rows, [1]);
+    put({ at: '2026-12-28T08:00:00Z', rows: [1] }); assert.match(readLocal('SYSFMS', now).error, /has not run since/);
+    put({ at: '2026-12-28T09:58:00Z', error: 'could not read' }); assert.strictEqual(readLocal('SYSFMS', now).error, 'could not read');
+    put('{half'); assert.ok(readLocal('SYSFMS', now).error);
+  } finally { delete process.env.FMS_BRIDGE_DIR; }
+  const ok = { id: 'a', step: 'S', planned_at: '2026-12-28T10:00:00Z', actual_at: null };
+  assert.strictEqual(check([ok]).length, 1);
+  assert.throws(() => check([ok, ok]), /twice/); assert.throws(() => check([{ ...ok, planned_at: '' }]), /planned date/); assert.throws(() => check(null), /no list/);
+});
+
+t('Hiring sheet: after-joining steps stop on the day the Induction app takes over, hiring steps go on', () => {
+  const src = rt.evalJs("FMS_SOURCES.filter(function (s) { return s.sys === 'hiring'; })[0]");
+  const at = (d) => sheet([row('AE-9', { V: serial(2026, 12, d, 19), W: '', BN: serial(2026, 12, d, 19), BO: '' })]);   // step 1 and step 12 (Onboard New Employee)
+  const read = d => { books[src.id] = at(d); const r = plain(ctx.fmsReadSource_(src, new Date(clock), new Set())).map(o => o.StepNo); delete books[src.id]; return r; };
+  assert.deepStrictEqual(read(25), [1, 12]);
+  assert.deepStrictEqual(read(26), [1]);
+});
+
 /* ---------- config ---------- */
 t('config: 7 sources, step columns', () => {
   const S = plain(rt.evalJs('FMS_SOURCES'));

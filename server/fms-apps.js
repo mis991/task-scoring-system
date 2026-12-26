@@ -1,4 +1,6 @@
 'use strict';
+const fs = require('fs');
+const path = require('path');
 /**
  * Connected FMS web apps (Lovable / Emergent): each one has a read-only export endpoint
  *   GET <url>?from=YYYY-MM-DD&to=YYYY-MM-DD   header X-API-Key: <key>   →  { rows: [{ id, ref, step, doer, doer_email, planned_at, actual_at, status }] }
@@ -12,6 +14,25 @@ const APPS = [
 ];
 
 const SCORED = ['SCOT', 'CRMS', 'PMS'];   // apps whose rows feed the EM Score (Fms.gs FMS_APP_SOURCES); the others are connected but not scored yet
+
+/**
+ * Apps on this same server without an export link: the FMS bridge (deploy/fms-bridge, a root job every 5 minutes) reads them and leaves one file each,
+ *   <FMS_BRIDGE_DIR>/<ID>.json = { at, rows } or { at, error }.   No file = bridge not installed: the app is simply not read.
+ */
+const LOCAL = ['INDUCTION', 'SYSFMS'];
+const LOCAL_STALE_MS = 60 * 60000;
+
+function readLocal(id, now) {
+  let text;
+  try { text = fs.readFileSync(path.join(process.env.FMS_BRIDGE_DIR || '/var/lib/zv-fms-bridge', id + '.json'), 'utf8'); }
+  catch (e) { return e.code === 'ENOENT' ? null : { at: new Date(now).toISOString(), error: 'bridge file not readable (' + (e.code || e.message) + ')' }; }
+  let j; try { j = JSON.parse(text); } catch (e) { j = {}; }
+  const at = String(j.at || '');
+  if (j.error) return { at, error: String(j.error) };
+  if (!Array.isArray(j.rows)) return { at, error: 'the bridge file has no list of steps' };
+  if (!(now - Date.parse(at) < LOCAL_STALE_MS)) return { at, error: 'the FMS bridge has not run since ' + (at || '?') };
+  return { at, rows: j.rows };
+}
 
 function fmsApps({ writeEnv, log }) {
   const last = {};   // id → result of the last test read (in memory)
@@ -86,6 +107,12 @@ function fmsApps({ writeEnv, log }) {
     read: (id, from, to) => { const a = app(id); return read(urlOf(a.id), keyOf(a.id), from, to); },
     /** reads every scored app (from the 1st of last month − 7 days to tomorrow); a failed read keeps the error, Fms.gs then keeps its last good rows */
     async refreshFeeds() {
+      for (const id of LOCAL) {
+        const f = readLocal(id, Date.now());
+        if (!f) { delete feeds[id]; continue; }
+        feeds[id] = f;
+        if (f.error) log('warn', 'FMS app ' + id + ': ' + f.error);
+      }
       const now = new Date(Date.now() + 330 * 60000);
       const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1) - 7 * 86400000), to = new Date(now.getTime() + 86400000);
       for (const id of SCORED) {
@@ -98,4 +125,4 @@ function fmsApps({ writeEnv, log }) {
   };
 }
 
-module.exports = { fmsApps, APPS };
+module.exports = { fmsApps, APPS, readLocal };

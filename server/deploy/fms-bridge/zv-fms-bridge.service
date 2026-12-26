@@ -1,0 +1,18 @@
+[Unit]
+Description=ZV FMS bridge: reads the Induction and System Creation FMS apps for the Task Hub (read only)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/node /usr/local/lib/zv-fms-bridge/fms-bridge.js
+# files it writes: root:zvtasks, readable by the Task Hub only
+Group=zvtasks
+UMask=0027
+StateDirectory=zv-fms-bridge
+StateDirectoryMode=0750
+TimeoutStartSec=150
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true

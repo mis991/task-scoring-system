@@ -221,15 +221,35 @@ t('systems that apply to each person (blank columns for the others)', () => {
   assert.deepStrictEqual(r.row('ID-43').systems, ['del']);                            // Delegation location
 });
 
-t('sheet row: 30 columns (1–19 as before, Sales / Purchase Rejection and SCOT appended at the end), scores, status, WC / WOT per system, Checklist / FMS score, on time / delayed / pending', () => {
+t('sheet row: 38 columns (1–19 as before, Sales / Purchase Rejection and SCOT appended at the end), scores, status, WC / WOT per system, Checklist / FMS score, on time / delayed / pending', () => {
   const data = { fms: [fms('d2c', 'ID-25', '2026-11-24 19:00', '2026-11-24 10:00'), fms('d2c', 'ID-25', '2026-11-25 19:00', '')], del: [del('ID-25', '2026-11-24', '2026-11-24 09:00')] };
   const x = C.emCompute_('last', { today: TODAY, data: Object.assign({ cl: [], adj: [], emps: [] }, data) }).rows.find(y => y.empId === 'ID-25');
   const v = plain(C.emRowValues_(x)), head = plain(rt.evalJs('EM_HEAD'));
-  assert.strictEqual(head.length, 34);
-  assert.strictEqual(v.length, 34);
+  assert.strictEqual(head.length, 38);
+  assert.strictEqual(v.length, 38);
   // D2C WC −50, WOT 0 → FMS −25 · Delegation 0 · Final −25 × 0.8 + 0 = −20 · tasks D2C 2 + Delegation 1 = 3, done 2 (both on time), 1 pending → "!"
-  assert.deepStrictEqual(v.slice(3), [-20, -25, 0, 3, 2, '!', '', '', -50, 0, '', '', '', '', 0, 0, 'N/A', -25, 2, 0, 1, '', '', '', '', '', '', '', '', '', '']);
-  assert.deepStrictEqual(head.slice(24), ['Sales Rejection WC', 'Sales Rejection WOT', 'Purchase Rejection WC', 'Purchase Rejection WOT', 'SCOT WC', 'SCOT WOT', 'CRMS WC', 'CRMS WOT', 'PMS WC', 'PMS WOT']);
+  assert.deepStrictEqual(v.slice(3), [-20, -25, 0, 3, 2, '!', '', '', -50, 0, '', '', '', '', 0, 0, 'N/A', -25, 2, 0, 1, '', '', '', '', '', '', '', '', '', '', '', '', '', '']);
+  assert.deepStrictEqual(head.slice(24), ['Sales Rejection WC', 'Sales Rejection WOT', 'Purchase Rejection WC', 'Purchase Rejection WOT', 'SCOT WC', 'SCOT WOT', 'CRMS WC', 'CRMS WOT', 'PMS WC', 'PMS WOT', 'Induction WC', 'Induction WOT', 'System Creation WC', 'System Creation WOT']);
+});
+
+t('Induction FMS → Tasneem (ZV / ALCO record), only from the connection day; System Creation FMS → the named person (26 Dec 2026)', () => {
+  const emps = [['ID-9', 'Tasneem Lakdawala (ZV Office)', 'Office'], ['ID-37', 'Tasneem Lakdawala (Alco Office)', 'Alco - Office'], ['ID-41', 'Saransh Gupta', 'AI Automation'], ['ID-42', 'Mehtab Shah', 'AI Automation']]
+    .map(x => ({ EmpID: x[0], Name: x[1], Location: x[2], Active: true }));
+  const save = C.getEmployees_, feed = C.fmsAppFeed_; C.getEmployees_ = () => emps;
+  const step = (id, doer, p, a) => ({ id, ref: 'R', step: 'Documentation', doer, planned_at: p, actual_at: a, status: a ? 'done' : 'pending' });
+  C.fmsAppFeed_ = app => ({ rows: app === 'INDUCTION'
+    ? [step('zv:1:1', 'HR (ZV Office)', '2026-12-25T18:29:00Z', null), step('zv:2:1', 'HR (ZV Office)', '2026-12-28T10:00:00Z', '2026-12-28T09:00:00Z'), step('alco:3:1', 'HR (Alco Office)', '2026-12-29T10:00:00Z', null)]
+    : [step('REQ-1:s1', 'Saransh Gupta', '2026-12-28T23:59:00+05:30', '2026-12-28T12:00:00+05:30'), step('REQ-1:s4', 'Mehtab', '2026-12-29T23:59:00+05:30', '2026-12-30T12:00:00+05:30'), step('REQ-2:s1', 'Automation Head', '2026-12-29T23:59:00+05:30', null)] });
+  try {
+    const read = sys => plain(C.fmsReadApp_(C.fmsAllSources_().find(x => x.sys === sys), new Date('2027-01-05T00:00:00Z')));
+    assert.deepStrictEqual(read('ind').map(o => [o.Key, o.EmpID, o.Note]), [['ind|zv:2:1|1', 'ID-9', ''], ['ind|alco:3:1|1', 'ID-37', '']]);
+    const sysc = read('sysc');
+    assert.deepStrictEqual(sysc.map(o => o.EmpID), ['ID-41', 'ID-42', '']);
+    assert.match(sysc[2].Note, /not in Employees/);
+    const fmsRows = C.fmsReadApp_(C.fmsAllSources_().find(x => x.sys === 'ind'), new Date('2027-01-05T00:00:00Z')).concat(C.fmsReadApp_(C.fmsAllSources_().find(x => x.sys === 'sysc'), new Date('2027-01-05T00:00:00Z')));
+    const r = C.emCompute_('last', { today: '2027-01-05', data: { cl: [], del: [], adj: [], emps, fms: fmsRows } }), row = id => r.rows.find(x => x.empId === id);
+    assert.deepStrictEqual([row('ID-9').sys.ind.score, row('ID-37').sys.ind.score, row('ID-41').sys.sysc.score, row('ID-42').sys.sysc.score], [0, -50, 0, -50]);
+  } finally { C.getEmployees_ = save; C.fmsAppFeed_ = feed; }
 });
 
 t('PMS (Lovable): machine steps go to that machine\'s operators, the app\'s doer is ignored (12 Dec 2026)', () => {
@@ -255,7 +275,7 @@ t('sheet tabs: one per period (Last Month included) + detail, written into the d
   const names = rt.sheetNames();
   ['EM Score (Last Week)', 'EM Score (This Week)', 'EM Score (This Month)', 'EM Score (Last Month)', 'EM Score Detail', 'EM Corrections'].forEach(n => assert.ok(names.includes(n), n));
   const sh = rt.ctx.SpreadsheetApp.getActive().getSheetByName('EM Score (Last Month)');
-  assert.deepStrictEqual(plain(sh.getRange(4, 1, 1, 34).getValues()[0]), plain(rt.evalJs('EM_HEAD')));
+  assert.deepStrictEqual(plain(sh.getRange(4, 1, 1, 38).getValues()[0]), plain(rt.evalJs('EM_HEAD')));
   assert.match(String(sh.getRange(1, 1).getValues()[0][0]), /Last Month \(01 Nov 2026 – 30 Nov 2026\)/);
   const det = rt.ctx.SpreadsheetApp.getActive().getSheetByName('EM Score Detail');
   assert.strictEqual(det.getRange(1, 1, 1, 40).getValues()[0][6], 'PC Checklist Assigned');
@@ -740,6 +760,11 @@ t('Mail to Director: ticked employees only, lowest first, average; address check
   assert.strictEqual(p.to, 'zam@zvsteels.com');
   assert.throws(() => C.emDirectorMail_(r.period, rows, { send: false, to: 'not-an-email' }), /valid director email/);
   assert.throws(() => C.emDirectorMail_(r.period, [], { send: false }), /at least one/);
+  // every name links to that person's detailed score in the app
+  rt.evalJs("PropertiesService.getScriptProperties().setProperty('WEBAPP_URL', 'https://tasks.example.test/exec')");
+  const l = C.emDirectorEmail_(r.period, rows);
+  assert.ok(l.html.indexOf('href="https://tasks.example.test/exec?em=last&amp;emp=ID-41&amp;from=2026-11-23"') > 0, 'linked name');
+  assert.ok(/Details: https:\/\/tasks\.example\.test\/exec\?em=last&emp=ID-2&from=2026-11-23/.test(l.text), 'link in plain text');
 });
 
 store.close();

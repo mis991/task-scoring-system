@@ -229,8 +229,25 @@ async function refresh(msg) { S.em = {}; S.emCmp = null; S.emCommits = null; awa
 async function boot() {
   document.body.dataset.mod = 'del';
   $('#app').innerHTML = '<div class="boot"><div class="spinner"></div><div>Loading…</div></div>';
-  try { await load(); const r = store.get(TK + '_r'); if (r && VIEWS[r]) S.route = r; render(); }
+  try { await load(); const r = store.get(TK + '_r'); if (r && VIEWS[r]) S.route = r; const deep = emDeepLink(); render(); if (deep) deep(); }
   catch (e) { $('#app').innerHTML = `<div class="boot"><div>${esc(e.message)}</div><button class="btn o" onclick="boot()">Try again</button></div>`; }
+}
+/* Link from the "Mail to Director" email: ?em=<period>&emp=<EmpID>&from=<period start> → that EM Score tab + the person's detail popup */
+function emDeepLink() {
+  const q = new URLSearchParams(location.search), key = q.get('em'), emp = q.get('emp'), from = q.get('from');
+  if (!key || !emp || !VIEWS['em/' + key]) return null;
+  history.replaceState(null, '', location.pathname);
+  S.route = 'em/' + key; S.f.emQ = ''; S.f.emCompany = ''; S.f.emDept = '';
+  return async () => {
+    try {
+      if (!S.em[key]) S.em[key] = await api('api_emScore', key);
+      const r = S.em[key];
+      if (S.route === 'em/' + key) VIEWS[S.route]($('#view'));
+      if (!r.rows.some(y => y.empId === emp)) return toast('No EM Score for ' + emp + ' in ' + r.period.title + '.', 'warn');
+      openEmDetail(key + '|' + emp);
+      if (from && from !== r.period.from) toast('The email was for the period starting ' + dmy(from) + ' — this shows ' + r.period.title + ' as of today (' + dmy(r.period.from) + ' – ' + dmy(r.period.to) + ').', 'warn');
+    } catch (e) { toast(e.message, 'err'); }
+  };
 }
 const D = {
   pending: () => S.data.delegation.filter(t => t.status === 'Pending'),
@@ -1263,11 +1280,10 @@ function prPersonTasks(empId) {
     return [i + 1, s.task, s.desc.replace(/ · old dates kept till .*$/, '') + (s.end ? ' · until ' + dmy(s.end) : ''), s.active ? (s.next ? dmy(s.next) : '—') : 'Paused', mine.length ? done + ' / ' + mine.length : '—'];
   }), { title: 'Recurring tasks (' + live.length + ')', empty: 'No recurring task.' }) };
 }
-/* By Employee → one person: recurring tasks + the dates shown on screen (current filter, every page) */
-function printPerson(empId, dateList, dateLabel) {
+/* By Employee → one person: recurring tasks only */
+function printPerson(empId) {
   const e = empById(empId) || {}, pt = prPersonTasks(empId);
-  printDoc(clName(empId) + ' — ' + company + ' Checklist', printHead(clName(empId) + ' — ' + company + ' Checklist', [e.Department, empId, e.Location].filter(Boolean).join(' · ')) + pt.html +
-    printTable(PR_DATE_COLS, prDateRows(dateList), { title: 'Dates — ' + dateLabel + ' (' + dateList.length + ')', empty: 'No date in this filter.' }));
+  printDoc(clName(empId) + ' — ' + company + ' Checklist', printHead(clName(empId) + ' — ' + company + ' Checklist', [e.Department, empId, e.Location].filter(Boolean).join(' · ')) + pt.html);
 }
 /* By Employee → everyone (as filtered): one page per person */
 function printPeopleDialog(people) {
@@ -1392,7 +1408,6 @@ function cpPerson(el, empId) {
     let list = rows.filter(c => (!sch || c.sch === sch) && (st === 'all' ? c.status !== 'Cancelled' : st === 'pending' ? c.status === 'Pending' : st === 'done' ? c.status === 'Completed' : st === 'missed' ? c.status === 'Not Done' : c.status === 'Cancelled'));
     list.sort((a, b) => st === 'pending' ? a.due.localeCompare(b.due) : b.due.localeCompare(a.due));
     const s1 = sch && schAll.find(s => s.id === sch);
-    S.cpDates = { list, label: ({ pending: 'Pending', done: 'Done', missed: 'Not done', deleted: 'Deleted', all: 'All' }[st]) + (s1 ? ' · only “' + s1.task.split('\n')[0].slice(0, 60) + '”' : '') };
     $('#cpSchF').innerHTML = s1 ? `<span class="chip acc">Only: ${esc(s1.task.split('\n')[0].slice(0, 60))} <button class="icon-btn" data-cpsch="" title="Show all tasks" style="margin-left:4px">✕</button></span>` : '';
     const per = 100, pages = Math.max(1, Math.ceil(list.length / per));
     if ((S.f.cpPage || 0) >= pages) S.f.cpPage = 0;
@@ -1416,7 +1431,7 @@ function cpPerson(el, empId) {
     const t = e.target;
     if (t.closest('[data-cpback]')) { S.f.clPerson = ''; S.clSel.clear(); VIEWS['cl/people'](el); return; }
     if (t.closest('[data-cpadd]')) return openScheduleAddModal(empId);
-    if (t.closest('[data-cpprint1]')) return printPerson(empId, S.cpDates.list, S.cpDates.label);
+    if (t.closest('[data-cpprint1]')) return printPerson(empId);
     if (t.closest('[data-cpdelall]')) return schDeleteDialog(live.map(s => s.id));
     if (t.closest('[data-cpdelsel]')) return schDeleteDialog([...S.cpSel]);
     if (t.closest('[data-cpclr]')) { S.cpSel.clear(); return drawS(); }
@@ -1475,13 +1490,13 @@ const scCls = v => v === 'N/A' || v === '' || v == null ? 'n' : v >= -10 ? 'g' :
 const scFmt = v => v === 'N/A' || v === '' || v == null ? 'N/A' : (Math.round(v * 100) / 100).toFixed(2);   // scores are -100 to 0, shown without a % sign
 const scChip = (v, big) => v === '' || v == null ? '<span class="muted">—</span>' : `<span class="sc ${scCls(v)} ${big ? 'big' : ''}">${scFmt(v)}</span>`;
 const emIconHtml = i => !i ? '' : i === 'No Tasks' ? '<span class="emi n">No Tasks</span>' : `<span class="emi ${i === '✓' ? 'g' : i === '✗' ? 'r' : 'b'}" title="${i === '✓' ? 'all on time' : i === '✗' ? 'nothing on time' : 'some late / not done'}">${i}</span>`;
-const EM_SYS_LABEL = { cl: 'Checklists', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', scot: 'SCOT', crms: 'CRMS', pms: 'PMS (Lovable)', del: 'Delegation' };
-const EM_FMS_KEYS = ['d2c', 'hiring', 'firing', 'srej', 'prej', 'scot', 'crms', 'pms'];
+const EM_SYS_LABEL = { cl: 'Checklists', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', scot: 'SCOT', crms: 'CRMS', pms: 'PMS (Lovable)', ind: 'Induction FMS', sysc: 'System Creation FMS', del: 'Delegation' };
+const EM_FMS_KEYS = ['d2c', 'hiring', 'firing', 'srej', 'prej', 'scot', 'crms', 'pms', 'ind', 'sysc'];
 function emSourceNote(r) {
   const f = r.fms || { failed: [], flagged: 0 };
   const flag = f.flagged ? ` · <b>${f.flagged}</b> FMS step${f.flagged > 1 ? 's have dates' : ' has a date'} to check` : '';
   if (f.failed.length) return `<div class="note warn" style="margin:0 16px 10px">${ic('alert', 'sm')}<span><b>FMS sheet not read:</b> ${esc(f.failed.join(' · '))}${flag}</span></div>`;
-  return `<div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span>Checklists (Office, Factory, ALCO) + Delegation from this app · <b>D2C / Hiring / Firing / Sales &amp; Purchase Rejection</b> from their FMS sheets, <b>SCOT, CRMS</b> from their apps${f.at ? ' (read ' + esc(f.at) + ')' : ''} · Monday–Saturday${flag}</span></div>`;
+  return `<div class="note info" style="margin:0 16px 10px">${ic('alert', 'sm')}<span>Checklists (Office, Factory, ALCO) + Delegation from this app · <b>D2C / Hiring / Firing / Sales &amp; Purchase Rejection</b> from their FMS sheets, <b>SCOT, CRMS, PMS, Induction, System Creation</b> from their apps${f.at ? ' (read ' + esc(f.at) + ')' : ''} · Monday–Saturday${flag}</span></div>`;
 }
 /* FMS sheets box: last read of every FMS sheet + the steps whose dates need a look (loaded when opened) */
 function emFmsBox(r) {
@@ -1501,10 +1516,10 @@ async function emFmsLoad(refresh) {
   return st;
 }
 /* columns = the EM sheet's (EM_HEAD): scores, tasks, status, then WC / WOT of every system */
-const EM_SYSK = ['cl', 'd2c', 'hiring', 'firing', 'srej', 'prej', 'scot', 'crms', 'pms', 'del'];
+const EM_SYSK = ['cl', 'd2c', 'hiring', 'firing', 'srej', 'prej', 'scot', 'crms', 'pms', 'ind', 'sysc', 'del'];
 const EM_LOC_LABEL = { Office: 'ZV Office', Factory: 'ZV Factory', 'Alco - Office': 'Alco Office', 'Alco - Factory': 'Alco Factory' };
 const emGroup = x => EM_LOC_LABEL[x.location] || x.location || 'Other';
-const EM_SYS_SHORT = { cl: 'Checklist', d2c: 'D2C', hiring: 'Hiring', firing: 'Firing', srej: 'Sales Rej.', prej: 'Purch. Rej.', scot: 'SCOT', crms: 'CRMS', pms: 'PMS', del: 'Delegation' };
+const EM_SYS_SHORT = { cl: 'Checklist', d2c: 'D2C', hiring: 'Hiring', firing: 'Firing', srej: 'Sales Rej.', prej: 'Purch. Rej.', scot: 'SCOT', crms: 'CRMS', pms: 'PMS', ind: 'Induction', sysc: 'System', del: 'Delegation' };
 const emOn = (x, k) => (x.systems || []).includes(k);
 /** [WC, WOT] of one system: '' = does not apply to this person, N/A = no task in the period */
 const emSysPair = (x, k) => !emOn(x, k) ? ['', ''] : [x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot];
@@ -1557,7 +1572,7 @@ function emView(key) {
         <div class="em-formula">
           <div><b>Work Completion</b> = done ÷ assigned × 100 − 100</div>
           <div><b>Work Done On Time</b> = done by the planned date &amp; time ÷ done × 100 − 100 (delayed work is <b>not</b> on time) · tasks = Checklist + Delegation + FMS, each <b>on time</b>, <b>delayed</b> or <b>pending</b></div>
-          <div><b>Final Score</b> = Checklist 40% + FMS (D2C / Hiring / Firing / Sales &amp; Purchase Rejection / SCOT / CRMS / PMS) 40% + Delegation 20% · no FMS → Checklist 80% + Delegation 20% · no Checklist → FMS 80% + Delegation 20% · Office Monday–Saturday, Factory Monday–Sunday except Friday · <b>0</b> = best, <b>−100</b> = worst</div>
+          <div><b>Final Score</b> = Checklist 40% + FMS (D2C / Hiring / Firing / Sales &amp; Purchase Rejection / SCOT / CRMS / PMS / Induction / System Creation) 40% + Delegation 20% · no FMS → Checklist 80% + Delegation 20% · no Checklist → FMS 80% + Delegation 20% · Office Monday–Saturday, Factory Monday–Sunday except Friday · <b>0</b> = best, <b>−100</b> = worst</div>
         </div>
         ${emSourceNote(r)}
         ${emFmsBox(r)}
@@ -1842,8 +1857,8 @@ function openEmDetail(id) {
   modal(mHead(esc(x.name), `${esc(x.empId)} · ${esc(x.location)} · ${esc(r.period.title)} (${dmy(r.period.from)} – ${dmy(r.period.to)})`) + `
     <div class="mdl-b">
       <div class="em-kv"><div><div class="l">Final score${x.overall ? ' · ' + esc(emGroup(x)) + ' only' : ''}</div>${scChip(x.final, true)}</div>${x.overall ? `<div><div class="l">Both companies together</div>${scChip(x.overall.final, true)} <span class="muted" style="font-size:12px">${x.overall.assigned || 0} tasks · also ${esc(x.alsoIn.map(a => emGroup(a) + ' ' + scFmt(a.final)).join(', '))}</span></div>` : ''}<div><div class="l">Checklist · FMS · Delegation</div>${scChip(x.clScore)} ${scChip(x.fmsScore)} ${scChip(x.delAvg)}</div><div><div class="l">All tasks</div><b class="num">${x.assigned || 0}</b> assigned · <b class="num">${x.onTime || 0}</b> on time · <b class="num">${x.delayed || 0}</b> delayed · <b class="num">${x.pending || 0}</b> pending ${emIconHtml(x.icon)}</div></div>
-      <div class="tbl-wrap" style="padding:0"><table class="tbl"><thead><tr><th>System</th><th>Assigned</th><th>Completed</th><th>On time</th><th>Work Completion</th><th>Done On Time</th></tr></thead><tbody>${(x.systems || []).map(k => k === 'cl' ? clRows() : sysRow(EM_SYS_LABEL[k], k === 'del' ? 'weight 20%' : 'FMS · from ' + (k === 'scot' || k === 'crms' || k === 'pms' ? 'the app' : 'the FMS sheet') + (x.sys[k].assigned ? '' : ' · no step due'), x.sys[k], x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot)).join('')}</tbody></table></div>
-      <div class="muted" style="font-size:12.5px;margin:8px 0 14px">Each system = (Work Completion + On Time) ÷ 2 · Checklist = ${scFmt(x.clScore)} · FMS = average of the FMS systems (D2C / Hiring / Firing / Rejection / SCOT / CRMS / PMS) = ${scFmt(x.fmsScore)} · Checklist and FMS averaged = ${scFmt(x.fms)} (40% + 40%, or 80% if only one) · Final = ${scFmt(x.fms)} × 80% + ${scFmt(x.delAvg)} × 20%${x.fms === 'N/A' || x.delAvg === 'N/A' ? ' (only one part has a score → that one is used)' : ''} = <b>${scFmt(x.final)}</b>. Delegation: a week-shifted task counts as not done in the week it was due; old-app tasks marked done count as done on time (the old app kept no completion day).</div>
+      <div class="tbl-wrap" style="padding:0"><table class="tbl"><thead><tr><th>System</th><th>Assigned</th><th>Completed</th><th>On time</th><th>Work Completion</th><th>Done On Time</th></tr></thead><tbody>${(x.systems || []).map(k => k === 'cl' ? clRows() : sysRow(EM_SYS_LABEL[k], k === 'del' ? 'weight 20%' : 'FMS · from ' + (k === 'scot' || k === 'crms' || k === 'pms' || k === 'ind' || k === 'sysc' ? 'the app' : 'the FMS sheet') + (x.sys[k].assigned ? '' : ' · no step due'), x.sys[k], x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot)).join('')}</tbody></table></div>
+      <div class="muted" style="font-size:12.5px;margin:8px 0 14px">Each system = (Work Completion + On Time) ÷ 2 · Checklist = ${scFmt(x.clScore)} · FMS = average of the FMS systems (D2C / Hiring / Firing / Rejection / SCOT / CRMS / PMS / Induction / System Creation) = ${scFmt(x.fmsScore)} · Checklist and FMS averaged = ${scFmt(x.fms)} (40% + 40%, or 80% if only one) · Final = ${scFmt(x.fms)} × 80% + ${scFmt(x.delAvg)} × 20%${x.fms === 'N/A' || x.delAvg === 'N/A' ? ' (only one part has a score → that one is used)' : ''} = <b>${scFmt(x.final)}</b>. Delegation: a week-shifted task counts as not done in the week it was due; old-app tasks marked done count as done on time (the old app kept no completion day).</div>
       ${bad.length ? `<div class="sec-t">Delayed or pending — ${bad.length}</div><div class="tbl-wrap" style="padding:0;max-height:300px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(bad)}</tbody></table></div>` : ((x.items || []).length ? '<div class="note info" style="margin:0">Everything done on time 🎉</div>' : '<div class="muted">No task was due in this period.</div>')}
       ${good.length ? `<details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Done on time — ${good.length}</summary><div class="tbl-wrap" style="padding:0;max-height:260px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(good)}</tbody></table></div></details>` : ''}
       <div class="sec-t" style="margin-top:16px">Score emails sent</div><div id="emMailLog" class="muted" style="font-size:13px">Loading…</div>
