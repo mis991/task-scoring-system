@@ -435,6 +435,7 @@ async function tick() {
       google.record(true);
       try { await job('queueJob', 'queueJob'); } finally { const r = google.record(false); if (r && r.size) lastReads = r; }
     }
+    else await run('mailBatchJob', []);   // waiting emails go out a few at a time, every 30 seconds
   } finally { ticking = false; }
 }
 

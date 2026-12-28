@@ -252,6 +252,35 @@ t('Induction FMS → Tasneem (ZV / ALCO record), only from the connection day; S
   } finally { C.getEmployees_ = save; C.fmsAppFeed_ = feed; }
 });
 
+t('SCOT\'s own Follow-up score replaces ours for the person and period it is sent for; without it our rule stays (28 Dec 2026)', () => {
+  const emps = [{ EmpID: 'ID-22', Name: 'Jennifer Fernandes', Location: 'Office', Active: true }, { EmpID: 'ID-77', Name: 'Kashmira ( ZV Office)', Location: 'Office', Active: true }];
+  const save = C.getEmployees_, feed = C.fmsAppFeed_, props = C.PropertiesService.getScriptProperties(); C.getEmployees_ = () => emps;
+  const src = C.fmsAllSources_().find(x => x.sys === 'scot'), call = (id, doer, p, a) => ({ id, ref: 'E', step: 'Follow-up (Call)', doer, planned_at: p, actual_at: a, status: a ? 'done' : 'pending' });
+  let f = { rows: [call('1', 'Kashmira', '2026-12-22T10:00:00+05:30', null), call('2', 'Kashmira', '2026-12-22T10:00:00+05:30', '2026-12-22T09:00:00+05:30')] };
+  C.fmsAppFeed_ = () => f;
+  const own = () => plain(C.fmsReadOwnScores_(src)), score = (key, o) => {
+    const r = C.emCompute_(key, { today: '2026-12-28', data: { cl: [{ 'Task ID': 'c', EmpID: 'ID-22', Task: 'x', Status: 'Pending', DueDay: '2026-12-22' }], del: [], adj: [], emps, fms: C.fmsReadApp_(src, new Date('2026-12-28T12:00:00Z')), own: o } });
+    return ['ID-22', 'ID-77'].map(id => r.rows.find(x => x.empId === id));
+  };
+  try {
+    assert.strictEqual(C.fmsReadOwnScores_(src), null);                                  // SCOT sends none: our rule
+    assert.strictEqual(score('last')[1].final, -25);
+    f = Object.assign({}, f, { scores: [{ doer: 'Kashmira', week_start: '2026-12-21', score: -8 }, { doer: 'Jennie', week_start: '2026-12-21', score: 0 }, { doer: 'Jennie', week_start: '2026-12-28', score: -8 }, { doer: 'Kashmira', week_start: '2026-12-28', score: null }, { doer: 'Whole team', week_start: '2026-12-21', score: -1 }], monthly: [{ doer: 'Kashmira', month: '2026-12', score: -2.5 }] });
+    const o = own();
+    assert.deepStrictEqual(o, { 'scot|ID-77|2026-12-21': -8, 'scot|ID-22|2026-12-21': 0, 'scot|ID-22|2026-12-28': -8, 'scot|ID-77|2026-12': -2.5 });
+    const [j, k] = score('last', o);
+    assert.deepStrictEqual([k.final, k.fmsScore, k.sys.scot.wc, k.sys.scot.wot, k.assigned, k.pending], [-8, -8, -8, -8, 2, 1]);
+    assert.deepStrictEqual([j.fmsScore, j.clScore, j.final], [0, -50, -25]);             // the checklist still counts
+    assert.strictEqual(score('week', o)[0].final, -8);                                    // a score without a call due
+    assert.strictEqual(score('week', o)[1].final, 'N/A');
+    assert.strictEqual(score('month', o)[1].final, -2.5);
+    assert.strictEqual(score('lastMonth', o)[1].final, 'N/A');
+    const bad = x => { f = { rows: [], scores: [Object.assign({ doer: 'Kashmira', week_start: '2026-12-21', score: -8 }, x)] }; return () => C.fmsReadOwnScores_(src); };
+    assert.throws(bad({ score: 'abc' }), /not readable/); assert.throws(bad({ score: 5 }), /not readable/); assert.throws(bad({ week_start: '21/12/2026' }), /not readable/); assert.throws(bad({ week_start: '2026-12-22' }), /Monday/);
+    props.setProperty('FMS_OWN_SCORES', JSON.stringify(o)); f = { rows: [] }; assert.throws(() => C.fmsReadOwnScores_(src), /stopped sending/);
+  } finally { C.getEmployees_ = save; C.fmsAppFeed_ = feed; props.setProperty('FMS_OWN_SCORES', '{}'); }
+});
+
 t('PMS (Lovable): machine steps go to that machine\'s operators, the app\'s doer is ignored (12 Dec 2026)', () => {
   const ctx = C;
   const src = ctx.fmsAllSources_().find(x => x.sys === 'pms');

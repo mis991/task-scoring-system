@@ -314,7 +314,7 @@ function api_addSchedule(token, f) {
     rec.ScheduleID = id; rec.Active = true; rec.CreatedAt = new Date(); rec.UpdatedAt = new Date();
     appendRows_(SHEET.SCH, [rec]);
     const created = syncChecklist_(id);
-    // PC Checklist sends NO automatic email (decided): reminders go only from the "Send Reminders" / row buttons.
+    if (autoMail_()) enqueue_([{ emp: emp, kind: 'CL_ASSIGN', ref: id }]);   // new-task email (28 Dec 2026)
     log_('App', 'SCH_ADD', id, emp.Name + ' · ' + describeRule_(rule) + ' · ' + rec.Task);
     return { ok: true, id: id, created: created.length };
   });
@@ -347,6 +347,7 @@ function api_updateSchedule(token, f) {
       }
     });
     syncChecklist_(f.id);
+    if (autoMail_() && isActive_(emp) && isEmail_(emp.Email) && (personChanged || sig(old) !== sig(rec))) enqueue_([{ emp: emp, kind: personChanged ? 'CL_ASSIGN' : 'CL_REVISE', ref: f.id }]);
     log_('App', 'SCH_EDIT', f.id, rec.Task);
     return true;
   });
@@ -534,6 +535,8 @@ function api_editChecklistItem(token, f) {
     }
     if (scoreChange) patch.Remarks = (c.Remarks ? c.Remarks + ' | ' : '') + 'Edited ' + stamp_(new Date()) + ': ' + reason.slice(0, 300);
     updateObj_(SHEET.CL, row, patch);
+    if (autoMail_() && c.Status === 'Pending' && (dueChanged || empChanged) && due >= today && isActive_(emp) && isEmail_(emp.Email))
+      enqueue_([{ emp: emp, kind: 'CL_MOVED', ref: c['Task ID'], payload: dueChanged && !empChanged ? { oldDue: oldDue } : {} }]);
     log_('App', 'CL_EDIT', String(c['Task ID']), (empChanged ? c.Name + ' → ' + (emp.ChecklistName || emp.Name) + ' · ' : '') + (dueChanged ? oldDue + ' → ' + due + ' · ' : '') + (done && act !== oldAct ? 'done ' + oldAct + ' → ' + act + ' · ' : '') + (reason ? 'reason: ' + reason + ' · ' : '') + task.slice(0, 60));
     return clToClient_(getObj_(SHEET.CL, row));
   });

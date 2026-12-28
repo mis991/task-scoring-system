@@ -94,7 +94,8 @@ const FMS_APP_SOURCES = [
     alias: { 'saransh gupta': 'ID-41', 'mehtab': 'ID-42' } },
   // Only "Follow-up (Call)" is scored (audit 11 Dec 2026): "Enquiry Received" is ticked automatically a few ms after its planned time, and the six
   // pipeline stages all get planned = the enquiry's creation time (no real deadline). Re-enable them once the app gives each stage its own deadline.
-  { sys: 'scot', app: 'SCOT', name: 'SCOT', doer: 'by name in the app', empId: 'app',
+  // ownScore (28 Dec 2026): SCOT's own Follow-up score replaces our WC / WOT score for every person and period it sends one for (fmsOwnScores_).
+  { sys: 'scot', app: 'SCOT', name: 'SCOT', doer: 'by name in the app', empId: 'app', ownScore: true,
     alias: { jennie: 'ID-22', kashmira: 'ID-77', 'sachin vadak': 'ID-43' },
     skipSteps: ['enquiry received', 'contact customer', 'quotation shared', 'price negotiation', 'follow-up done', 'order received', 'order confirmation'] },
   // CRMS (connected 11 Dec 2026): order steps (Sales Order → Delivered). Names as the app spells them → the person's ZVSPL record
@@ -110,7 +111,7 @@ const FMS_APP_SOURCES = [
     alias: { 'niraj tiwari': 'ID-96', 'taher kalawala': 'ID-84', 'swanil sinde': 'ID-85', 'tarique khan': 'ID-88', 'subhendu dey': 'ID-57',
       'samarpan more': 'ID-80', 'chinmay patil': 'ID-82', 'avishkar': 'ID-20', 'sahadev sharma': 'ID-28', 'akash': 'ID-98', 'shubham gawade': 'ID-87',
       'nitin ranaware': 'ID-95', 'vishal kadam': 'ID-93', 'sunil prajapati': 'ID-30', 'omkar': 'ID-86', 'nitin maurya': 'ID-90', 'abdur rehman': 'ID-34',
-      'sanket gaikwad': 'ID-89' } },
+      'sanket gaikwad': 'ID-89', 'santosh ghadge': 'ID-58' } },
 ];
 
 /** Steps laid out every `gap` columns: planned in the first column, actual in the next. */
@@ -151,6 +152,34 @@ function fmsDoerFinder_(src) {
     if (first[n] && first[n].length === 1) return String(first[n][0].EmpID);
     return '';
   };
+}
+
+/** Scores an app works out itself: { 'scot|ID-77|2026-12-21' (week, its Monday) or 'scot|ID-77|2026-12' (month): −3 } */
+function fmsOwnScores_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('FMS_OWN_SCORES') || '{}') || {}; } catch (e) { return {}; }
+}
+
+/** The app's own scores of this read (null = the app does not send them). Throws on an unusable list: nothing half-read is ever scored. */
+function fmsReadOwnScores_(src) {
+  const feed = src.ownScore && typeof fmsAppFeed_ === 'function' ? fmsAppFeed_(src.app) : null;
+  if (!feed || feed.error) return null;
+  if (!feed.scores) {
+    if (Object.keys(fmsOwnScores_()).some(function (k) { return k.indexOf(src.sys + '|') === 0; })) throw new Error('the app stopped sending its own scores');
+    return null;
+  }
+  const find = fmsDoerFinder_(src), out = {};
+  const put = function (r, when, re) {
+    const id = r && r.doer ? find(r.doer, r.doer_email) : '';
+    if (!id) return;
+    if (r.score === null || r.score === undefined || r.score === '') return;   // not scored in that period → our own rule
+    const v = Number(r.score);
+    if (!re.test(when) || !isFinite(v) || v > 0) throw new Error('score of ' + r.doer + ' not readable: "' + when + '" / "' + r.score + '"');
+    if (when.length === 10 && isoWeekday_(when) !== 1) throw new Error('week ' + when + ' does not start on a Monday');
+    out[src.sys + '|' + id + '|' + when] = Math.max(-100, v);
+  };
+  feed.scores.forEach(function (r) { put(r, String((r && r.week_start) || '').slice(0, 10), /^\d{4}-\d{2}-\d{2}$/); });
+  (feed.monthly || []).forEach(function (r) { put(r, String((r && r.month) || '').slice(0, 7), /^\d{4}-\d{2}$/); });
+  return out;
 }
 
 /** All steps of one web-app source, as FmsSteps objects. Throws if the app could not be read. */
@@ -319,7 +348,16 @@ function fmsRefresh_(opts) {
     const k = fmsSrcKey_(src), st = status[k] || {};
     st.name = src.name; st.doer = src.doer; st.empId = src.empId;
     try {
-      fresh[k] = src.app ? fmsReadApp_(src, now) : fmsReadSource_(src, now, hol);
+      const steps = src.app ? fmsReadApp_(src, now) : fmsReadSource_(src, now, hol);
+      const own = src.ownScore ? fmsReadOwnScores_(src) : null;
+      if (own) {
+        const cur = fmsOwnScores_(), next = {};
+        Object.keys(cur).forEach(function (x) { if (x.indexOf(src.sys + '|') !== 0) next[x] = cur[x]; });
+        Object.keys(own).sort().forEach(function (x) { next[x] = own[x]; });
+        if (JSON.stringify(next) !== JSON.stringify(cur)) { props.setProperty('FMS_OWN_SCORES', JSON.stringify(next)); props.setProperty('EM_DIRTY', '1'); }
+        st.ownScores = Object.keys(own).length;
+      }
+      fresh[k] = steps;
       st.ok = true; st.error = ''; st.at = stamp_(now);
       st.steps = fresh[k].length;
       st.flagged = fresh[k].filter(function (o) { return o.Note; }).length;

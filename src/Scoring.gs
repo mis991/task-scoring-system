@@ -203,7 +203,7 @@ const EM_SYS_NAME = { cl: 'PC Checklist', d2c: 'D2C FMS', hiring: 'Hiring & Indu
 function emNoFms_(loc) { return loc === 'Delegation'; }   // AI Automation is scored like Office (decided 5 Dec 2026)
 
 /** One system's score, NOT rounded (the average and the final are rounded once, at the end): (WC + WOT) ÷ 2, N/A on-time = 0. */
-function emSysScore_(st) { return st.assigned ? (st.wc + (st.wot === 'N/A' ? 0 : st.wot)) / 2 : 'N/A'; }
+function emSysScore_(st) { return emNum_(st.own) ? st.own : st.assigned ? (st.wc + (st.wot === 'N/A' ? 0 : st.wot)) / 2 : 'N/A'; }
 
 /**
  * FMS (80%) = average of the person's FMS system scores, over the systems with tasks in the period; none → N/A.
@@ -500,7 +500,7 @@ function api_emCompare(token, refresh) {
 
 /** Everything the score needs, read ONCE (the sheet write computes every period from the same read). */
 function emData_() {
-  return { cl: readAll_(SHEET.CL), del: readAll_(SHEET.DEL), fms: readAll_(SHEET.FMS), adj: emAdjustments_(), emps: getEmployees_() };
+  return { cl: readAll_(SHEET.CL), del: readAll_(SHEET.DEL), fms: readAll_(SHEET.FMS), adj: emAdjustments_(), emps: getEmployees_(), own: fmsOwnScores_() };
 }
 
 /**
@@ -611,6 +611,12 @@ function emCompute_(key, opts) {
       const s = n[a.sys]; if (s) { s.a += a.dA; s.c += a.dC; s.t += a.dT; }
     });
     EM_SYS.forEach(function (k) { st[k] = emStats_(n[k]); });
+    // a score the app works out itself (SCOT, 28 Dec 2026) replaces ours; WC and WOT both show it, so every (WC + WOT) ÷ 2 gives that score. Counts stay ours.
+    const ownKey = P.key === 'month' || P.key === 'lastMonth' ? P.from.slice(0, 7) : P.from;
+    EM_FMS_ONLY.forEach(function (k) {
+      const v = (data.own || {})[k + '|' + id + '|' + ownKey];
+      if (emNum_(v)) { st[k].own = v; st[k].wc = st[k].wot = st[k].score = v; }
+    });
     st.cl.src = 'app';
     const fmsSys = noFms ? [] : EM_FMS_SYS.filter(function (k) { return st[k].assigned > 0; });
     const fmsRaw = emFmsAvg_(loc, st);
@@ -1059,7 +1065,7 @@ function emWriteAbout_(ss) {
     [''],
     ['WHERE THE NUMBERS COME FROM'],
     ['PC Checklist (Office, Factory, ALCO Office, ALCO Factory) + Delegation: this app (every task, every minute).'],
-    ['D2C FMS (Veena, Tabassum, Sarika), Hiring & Induction, Firing FMS (Tasneem), Sales / Purchase Rejection FMS (Avishkar): every step of their FMS Google Sheets, read (never changed) every 10 minutes. SCOT: every step of the SCOT app (Jennie, Kashmira, the salespeople), read every 10 minutes. CRMS: every order step of the CRMS app, by the person named on the step, read every 10 minutes. Induction FMS (Tasneem) and System Creation FMS (the assigned person; Testing & UAT = the requester): every step of the two apps, read every 10 minutes.'],
+    ['D2C FMS (Veena, Tabassum, Sarika), Hiring & Induction, Firing FMS (Tasneem), Sales / Purchase Rejection FMS (Avishkar): every step of their FMS Google Sheets, read (never changed) every 10 minutes. SCOT: the follow-up calls of the SCOT app (Jennie, Kashmira, the salespeople), read every 10 minutes; for a person whose own Follow-up score SCOT sends, that score is used as it is. CRMS: every order step of the CRMS app, by the person named on the step, read every 10 minutes. Induction FMS (Tasneem) and System Creation FMS (the assigned person; Testing & UAT = the requester): every step of the two apps, read every 10 minutes.'],
     ['Manual corrections are listed in "EM Corrections" with the reason; the EmpID cell of a corrected person is purple.'],
     [''],
     ['Tabs: EM Score (Last Week) · EM Score (This Week) · EM Score (This Month) · EM Score (Last Month) · EM Score Detail · EM Corrections'],

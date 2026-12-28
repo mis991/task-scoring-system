@@ -4,6 +4,8 @@ const path = require('path');
 /**
  * Connected FMS web apps (Lovable / Emergent): each one has a read-only export endpoint
  *   GET <url>?from=YYYY-MM-DD&to=YYYY-MM-DD   header X-API-Key: <key>   →  { rows: [{ id, ref, step, doer, doer_email, planned_at, actual_at, status }] }
+ * SCOT also sends its own Follow-up score beside the rows (asked 28 Dec 2026):
+ *   scores: [{ doer, doer_email, week_start: 'YYYY-MM-DD' (Monday), score }], monthly_scores: [{ doer, doer_email, month: 'YYYY-MM', score }]
  * The URL and key live only in the server's .env file (FMS_APP_<ID>_URL / FMS_APP_<ID>_KEY): the key is never sent to the page.
  */
 const APPS = [
@@ -42,7 +44,8 @@ function fmsApps({ writeEnv, log }) {
   const app = id => { const a = APPS.find(x => x.id === String(id || '').toUpperCase()); if (!a) throw new Error('Unknown app.'); return a; };
   const ymd = d => d.toISOString().slice(0, 10);
 
-  async function read(url, key, from, to) {
+  const read = async (url, key, from, to) => (await readAll(url, key, from, to)).rows;
+  async function readAll(url, key, from, to) {
     const u = new URL(url);
     u.searchParams.set('from', from); u.searchParams.set('to', to);
     let r;
@@ -54,7 +57,9 @@ function fmsApps({ writeEnv, log }) {
     let j; try { j = JSON.parse(text); } catch (e) { throw new Error('The app did not answer with JSON (got: ' + text.replace(/\s+/g, ' ').slice(0, 80) + '…). Check the URL is the export endpoint.'); }
     const rows = Array.isArray(j) ? j : Array.isArray(j.rows) ? j.rows : null;
     if (!rows) throw new Error('The answer has no "rows" list.');
-    return rows;
+    const out = { rows };
+    if (Array.isArray(j.scores)) { out.scores = j.scores; out.monthly = Array.isArray(j.monthly_scores) ? j.monthly_scores : []; }
+    return out;
   }
 
   function summary(rows) {
@@ -117,7 +122,7 @@ function fmsApps({ writeEnv, log }) {
       const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1) - 7 * 86400000), to = new Date(now.getTime() + 86400000);
       for (const id of SCORED) {
         if (!urlOf(id) || !keyOf(id)) { delete feeds[id]; continue; }
-        try { feeds[id] = { at: new Date().toISOString(), rows: await read(urlOf(id), keyOf(id), ymd(from), ymd(to)) }; }
+        try { feeds[id] = Object.assign({ at: new Date().toISOString() }, await readAll(urlOf(id), keyOf(id), ymd(from), ymd(to))); }
         catch (e) { feeds[id] = { at: new Date().toISOString(), error: e.message }; log('warn', 'FMS app ' + id + ': ' + e.message); }
       }
     },

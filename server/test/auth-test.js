@@ -131,7 +131,13 @@ const cookieOf = r => (String(r.headers.get('set-cookie') || '').match(/zvsid=[^
       afterDone.done===beforeDone.done+1 && afterDone.overdue===beforeDone.overdue);
     // Checklist (15 Dec 2026): the employee answers "Proof? Yes / No" — Yes needs a file, No is done straight away; the dashboard shows the answer
     for (const name of ['Proof yes test', 'Proof no test']) await rpc(dc, 'api_addSchedule', 'tok', { empId:'ID-1', task:name, freq:'D', start:plannedDate });
-    const clTasks = (await (await workspace(sc, { action:'tasks' })).json()).result.tasks;
+    let clTasks = (await (await workspace(sc, { action:'tasks' })).json()).result.tasks;
+    // on a day off (Sunday / holiday) the first date is the next working day, not to be ticked yet: move it to today
+    for (const name of ['Proof yes test', 'Proof no test']) {
+      const first = clTasks.filter(t => t.task === name).sort((a, b) => a.due.localeCompare(b.due))[0];
+      if (first && first.due > plannedDate) await rpc(dc, 'api_editChecklistItem', 'tok', { id:first.id, task:name, due:plannedDate });
+    }
+    clTasks = (await (await workspace(sc, { action:'tasks' })).json()).result.tasks;
     const clYes = clTasks.find(t => t.task === 'Proof yes test' && t.canComplete), clNo = clTasks.find(t => t.task === 'Proof no test' && t.canComplete);
     const noChoice = clYes && await workspace(sc, { action:'done', type:'cl', id:clYes.id });
     ok('checklist done without a Proof Yes / No answer is refused', !!noChoice && noChoice.status === 422 && /Yes or No/.test(await noChoice.text()));

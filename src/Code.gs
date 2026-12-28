@@ -287,7 +287,7 @@ function installTriggers() {
  * SETTINGS
  * ========================================================================= */
 
-const SETTING_KEYS = ['ORG_NAME', 'ADMIN_EMAIL', 'TEST_MODE', 'TEST_EMAIL', 'CC_ADMIN', 'REMINDER_HOUR', 'WEBAPP_URL', 'PROOF_VIEWERS', 'AUTO_MAIL', 'EM_LIVE_SHEET_ID', 'HELPDESK_EMAIL'];
+const SETTING_KEYS = ['ORG_NAME', 'ADMIN_EMAIL', 'TEST_MODE', 'TEST_EMAIL', 'CC_ADMIN', 'REMINDER_HOUR', 'WEBAPP_URL', 'PROOF_VIEWERS', 'AUTO_MAIL', 'DAILY_MAIL', 'EM_LIVE_SHEET_ID', 'HELPDESK_EMAIL'];
 
 function getSetting_(key, def) {
   const v = PropertiesService.getScriptProperties().getProperty(key);
@@ -299,8 +299,11 @@ function getSettings_() {
     ORG_NAME: getSetting_('ORG_NAME', APP.ORG),
     ADMIN_EMAIL: getSetting_('ADMIN_EMAIL', ''),
     TEST_MODE: getSetting_('TEST_MODE', 'on'),
-    AUTO_MAIL: getSetting_('AUTO_MAIL', 'on'),
-    EM_LIVE_SHEET_ID: emLiveId_(),   // Delegation automail (2-day reminder + new-task / revised emails)
+    AUTO_MAIL: getSetting_('AUTO_MAIL', 'on'),       // new-task emails (Delegation + Checklist)
+    DAILY_MAIL: getSetting_('DAILY_MAIL', 'off'),   // one email per person every working morning
+    DAILY_LAST: getSetting_('DAILY_LAST', ''),
+    DAILY_SKIP: DAILY_SKIP,   // people left out of the daily email
+    EM_LIVE_SHEET_ID: emLiveId_(),
     TEST_EMAIL: getSetting_('TEST_EMAIL', '') || (function () { try { return Session.getEffectiveUser().getEmail(); } catch (e) { return ''; } })(),
     CC_ADMIN: getSetting_('CC_ADMIN', 'no'),
     REMINDER_HOUR: getSetting_('REMINDER_HOUR', '9'),
@@ -325,6 +328,7 @@ function api_saveSettings(token, s) {
   if (s.HELPDESK_EMAIL !== undefined && !isEmail_(s.HELPDESK_EMAIL)) throw new Error('Help Desk email is not valid.');
   if (s.TEST_MODE !== undefined && ['on', 'off'].indexOf(s.TEST_MODE) < 0) throw new Error('Test mode must be on or off.');
   if (s.AUTO_MAIL !== undefined && ['on', 'off'].indexOf(s.AUTO_MAIL) < 0) throw new Error('Automail must be on or off.');
+  if (s.DAILY_MAIL !== undefined && ['on', 'off'].indexOf(s.DAILY_MAIL) < 0) throw new Error('Daily email must be on or off.');
   const viewers = String(s.PROOF_VIEWERS || '').split(/[,\s;]+/).filter(Boolean);
   viewers.forEach(function (v) { if (!isEmail_(v)) throw new Error('Proof viewer "' + v + '" is not a valid email.'); });
   if (s.EM_LIVE_SHEET_ID !== undefined) {

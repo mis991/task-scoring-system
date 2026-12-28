@@ -268,6 +268,7 @@ function rosterName(name) {
 const checklistRows = () => S.data.checklist.filter(c => c.company === company && c.deletedReason !== 'Stopped task (red in the old checklist Task List)');
 const TITLES = { del: 'Delegation System', cl: 'Checklists', em: 'EM Score', set: 'Employees & Settings' };
 const autoOn = () => (S.data.settings.AUTO_MAIL || 'on') === 'on';
+const dailyOn = () => S.data.settings.DAILY_MAIL === 'on';
 function tabsOf(mod) {
   const t = TODAY(), p = D.pending();
   const fol = p.filter(x => dnum(x.planned) - dnum(t) <= 2);
@@ -295,7 +296,7 @@ function render() {
       <button data-mod="em" class="${mod === 'em' ? 'on' : ''}"><span class="dot" style="background:#7B1FA2"></span>EM Score</button>
     </nav>
     <div class="r">
-      ${mod === 'del' ? `<button class="automail ${autoOn() ? 'on' : ''}" data-act="autoMail" title="Automatic Delegation emails: new task, date revised and the reminder 2 days before the planned date">${ic('mail', 'sm')}<span>Automail</span><b>${autoOn() ? 'ON' : 'OFF'}</b></button>` : ''}
+      ${mod === 'del' ? `<button class="automail ${autoOn() ? 'on' : ''}" data-act="autoMail" title="Email the employee when a Delegation or Checklist task is added or its date changes. The daily 9 AM email has its own switch in Settings → Emails.">${ic('mail', 'sm')}<span>New-task emails</span><b>${autoOn() ? 'ON' : 'OFF'}</b></button>` : ''}
       <button class="ib" data-act="refresh" title="Refresh">${ic('refresh')}</button>
       <button class="ib ${mod === 'set' ? 'on' : ''}" data-mod="${mod === 'set' ? (S.prevMod || 'del') : 'set'}" title="${mod === 'set' ? 'Close' : 'Employees & settings'}">${ic(mod === 'set' ? 'x' : 'gear')}</button>
     </div>
@@ -827,10 +828,24 @@ async function sendClReminders(btn) {
 }
 async function toggleAutoMail(btn) {
   const on = !autoOn();
-  const ok = await confirmBox(on ? 'Turn Delegation automail ON?' : 'Turn Delegation automail OFF?', on
-    ? `<div>Automatic Delegation emails start again: <b>new task</b>, <b>date revised</b> and the <b>reminder 2 days before the planned date</b> (every morning at ${esc(S.data.settings.REMINDER_HOUR)}:00).</div><div class="muted mt8">Reminders that are due right now (0–2 days before their date) are sent straight away.</div>`
-    : `<div>No automatic Delegation emails. Reminders go only when you click <b>Send Reminders</b> (tick who gets one).</div><div class="muted mt8">Checklists never sends automatic emails.</div>`, on ? 'Turn ON' : 'Turn OFF', !on);
-  if (ok) quiet(busy(btn, async () => { const r = await api('api_setAutoMail', on); await refresh(on ? 'Automail ON' + (r.queued ? ` · ${r.emails || r.sent} reminder email(s) sent now` : '') : 'Automail OFF'); }));
+  const ok = await confirmBox(on ? 'Turn new-task emails ON?' : 'Turn new-task emails OFF?', on
+    ? `<div>Employees get an email when a <b>Delegation or Checklist task is added</b>, given to them, or its <b>date changes</b> (sent within about 10 minutes; several tasks added together come as one email).</div>${dailyOn() ? '' : '<div class="muted mt8">The daily email is off, so the Delegation reminder 2 days before the planned date also starts. Reminders due right now are sent straight away.</div>'}`
+    : `<div>No email when a task is added or its date changes.</div><div class="muted mt8">${dailyOn() ? 'The daily email stays ON (Settings → Emails).' : 'The daily email is OFF too, so reminders go only when you click <b>Send Reminders</b>.'}</div>`, on ? 'Turn ON' : 'Turn OFF', !on);
+  if (ok) quiet(busy(btn, async () => { const r = await api('api_setAutoMail', on); await refresh(on ? 'New-task emails ON' + (r.queued ? ` · ${r.emails || r.sent} reminder email(s) sent now` : '') : 'New-task emails OFF'); }));
+}
+async function toggleDailyMail(btn) {
+  const on = !dailyOn(), h = esc(S.data.settings.REMINDER_HOUR);
+  const ok = await confirmBox(on ? 'Turn the daily email ON?' : 'Turn the daily email OFF?', on
+    ? `<div>Every working day at <b>${h}:00</b>, each employee with something waiting gets <b>one email</b>: overdue and due-today tasks from Checklist, Delegation and FMS, and Delegation due in the next 2 days.</div><div class="muted mt8">Nothing is sent now. The first one goes at the next ${h}:00.</div>`
+    : `<div>Employees no longer get the ${h}:00 email.</div>${autoOn() ? '<div class="muted mt8">The Delegation reminder 2 days before the planned date starts again.</div>' : ''}`, on ? 'Turn ON' : 'Turn OFF', !on);
+  if (ok) quiet(busy(btn, async () => { await api('api_setDailyMail', on); await refresh('Daily email ' + (on ? 'ON' : 'OFF')); }));
+}
+function autoMailCard() {
+  const st = S.data.settings, h = esc(st.REMINDER_HOUR); let l = null; try { l = JSON.parse(st.DAILY_LAST || 'null'); } catch (e) {}
+  const line = (id, on, t, d) => `<div style="display:flex;gap:16px;align-items:flex-start;justify-content:space-between;padding:12px 0"><div><b>${t}</b><div class="muted" style="font-size:13px;margin-top:3px">${d}</div></div><button class="automail ${on ? 'on' : ''}" id="${id}" aria-pressed="${on}"><b>${on ? 'ON' : 'OFF'}</b></button></div>`;
+  return `<div class="card" style="margin-bottom:20px"><div class="card-h"><h2>Automatic emails</h2></div><div class="card-b">
+    ${line('swDaily', dailyOn(), 'Daily email at ' + h + ':00', 'One email per person with everything waiting: overdue and due today (Checklist, Delegation, FMS), and Delegation due in the next 2 days. Not on holidays or the weekly off (Office Sunday, Factory Friday).' + ((st.DAILY_SKIP || []).length ? '<br>Left out: ' + esc(st.DAILY_SKIP.map(id => (empById(id) || {}).Name || id).join(', ')) + '.' : '') + (l ? `<br>Last run ${fmtD(l.day)}: ${l.people} people.${(l.noEmail || []).length ? ` <span style="color:var(--red)">No email address: ${esc(l.noEmail.join(', '))}</span>` : ''}` : ''))}
+    ${line('swNew', autoOn(), 'New-task emails', 'When a Delegation or Checklist task is added, given to someone else, or its date changes. New FMS steps are in the daily email.')}</div></div>`;
 }
 
 /* =====================================================================
@@ -874,6 +889,11 @@ function reminderInfo(t) {
   const st = mailState(latestMail(m.DEL_REMIND, m.DEL_NUDGE));
   if (st) return st;
   if (t.status !== 'Pending') return { k: 'none', l: '—', d: '' };
+  if (dailyOn()) {
+    if ((S.data.settings.DAILY_SKIP || []).includes(t.empId)) return { k: 'none', l: 'No daily email', d: 'left out — use Send Reminders (top)' };
+    const from = addD(t.planned, -2);
+    return emailProblem(t.empId) ? { k: 'hold', l: 'No email', d: emailProblem(t.empId) } : { k: 'sched', l: 'Daily email', d: from > today ? 'from ' + dmy(from) + ' · ' + hour + ':00' : 'every working day · ' + hour + ':00' };
+  }
   if (!autoOn()) return { k: 'none', l: 'Automail off', d: 'use Send Reminders (top)' };
   const problem = emailProblem(t.empId);
   const created = (t.created || today).slice(0, 10), lead = dnum(t.planned) - dnum(created), remDay = addD(t.planned, -2);
@@ -1170,7 +1190,7 @@ function bindScheduleForm(s) {
   const preview = () => { clearTimeout(tm); tm = setTimeout(async () => {
     try {
       const r = await api('api_previewSchedule', readScheduleForm(true));
-      $('#schPrev').innerHTML = r.error ? `<span class="muted">${esc(r.error)}</span>` : `<b>${esc(r.desc)}</b><div class="dates">${r.dates.map(d => `<span class="chip acc">${fmtD(d, { weekday: 'short' })}</span>`).join('') || '<span class="muted">No dates in the next year</span>'}</div><div class="muted mt8" style="font-size:12.5px">Sundays and holidays already adjusted · reminder email on each due day at ${S.data.settings.REMINDER_HOUR}:00</div>`;
+      $('#schPrev').innerHTML = r.error ? `<span class="muted">${esc(r.error)}</span>` : `<b>${esc(r.desc)}</b><div class="dates">${r.dates.map(d => `<span class="chip acc">${fmtD(d, { weekday: 'short' })}</span>`).join('') || '<span class="muted">No dates in the next year</span>'}</div><div class="muted mt8" style="font-size:12.5px">Sundays and holidays already adjusted${dailyOn() ? ` · listed in the ${S.data.settings.REMINDER_HOUR}:00 email on each due day` : ''}</div>`;
     } catch (e) { $('#schPrev').innerHTML = `<span class="muted">${esc(e.message)}</span>`; }
   }, 250); };
   bindCombo('schEmp', e => { if (e) $('#schDept').value = S.data.checklistRoster.companies[company][rosterName(e.ChecklistName || e.Name)] || e.Department || ''; });
@@ -1857,7 +1877,7 @@ function openEmDetail(id) {
   modal(mHead(esc(x.name), `${esc(x.empId)} · ${esc(x.location)} · ${esc(r.period.title)} (${dmy(r.period.from)} – ${dmy(r.period.to)})`) + `
     <div class="mdl-b">
       <div class="em-kv"><div><div class="l">Final score${x.overall ? ' · ' + esc(emGroup(x)) + ' only' : ''}</div>${scChip(x.final, true)}</div>${x.overall ? `<div><div class="l">Both companies together</div>${scChip(x.overall.final, true)} <span class="muted" style="font-size:12px">${x.overall.assigned || 0} tasks · also ${esc(x.alsoIn.map(a => emGroup(a) + ' ' + scFmt(a.final)).join(', '))}</span></div>` : ''}<div><div class="l">Checklist · FMS · Delegation</div>${scChip(x.clScore)} ${scChip(x.fmsScore)} ${scChip(x.delAvg)}</div><div><div class="l">All tasks</div><b class="num">${x.assigned || 0}</b> assigned · <b class="num">${x.onTime || 0}</b> on time · <b class="num">${x.delayed || 0}</b> delayed · <b class="num">${x.pending || 0}</b> pending ${emIconHtml(x.icon)}</div></div>
-      <div class="tbl-wrap" style="padding:0"><table class="tbl"><thead><tr><th>System</th><th>Assigned</th><th>Completed</th><th>On time</th><th>Work Completion</th><th>Done On Time</th></tr></thead><tbody>${(x.systems || []).map(k => k === 'cl' ? clRows() : sysRow(EM_SYS_LABEL[k], k === 'del' ? 'weight 20%' : 'FMS · from ' + (k === 'scot' || k === 'crms' || k === 'pms' || k === 'ind' || k === 'sysc' ? 'the app' : 'the FMS sheet') + (x.sys[k].assigned ? '' : ' · no step due'), x.sys[k], x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot)).join('')}</tbody></table></div>
+      <div class="tbl-wrap" style="padding:0"><table class="tbl"><thead><tr><th>System</th><th>Assigned</th><th>Completed</th><th>On time</th><th>Work Completion</th><th>Done On Time</th></tr></thead><tbody>${(x.systems || []).map(k => k === 'cl' ? clRows() : sysRow(EM_SYS_LABEL[k], k === 'del' ? 'weight 20%' : 'FMS · from ' + (k === 'scot' || k === 'crms' || k === 'pms' || k === 'ind' || k === 'sysc' ? 'the app' : 'the FMS sheet') + (typeof x.sys[k].own === 'number' ? ` · <b>${esc(EM_SYS_LABEL[k])}'s own score, used as it is</b>` : x.sys[k].assigned ? '' : ' · no step due'), x.sys[k], x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot)).join('')}</tbody></table></div>
       <div class="muted" style="font-size:12.5px;margin:8px 0 14px">Each system = (Work Completion + On Time) ÷ 2 · Checklist = ${scFmt(x.clScore)} · FMS = average of the FMS systems (D2C / Hiring / Firing / Rejection / SCOT / CRMS / PMS / Induction / System Creation) = ${scFmt(x.fmsScore)} · Checklist and FMS averaged = ${scFmt(x.fms)} (40% + 40%, or 80% if only one) · Final = ${scFmt(x.fms)} × 80% + ${scFmt(x.delAvg)} × 20%${x.fms === 'N/A' || x.delAvg === 'N/A' ? ' (only one part has a score → that one is used)' : ''} = <b>${scFmt(x.final)}</b>. Delegation: a week-shifted task counts as not done in the week it was due; old-app tasks marked done count as done on time (the old app kept no completion day).</div>
       ${bad.length ? `<div class="sec-t">Delayed or pending — ${bad.length}</div><div class="tbl-wrap" style="padding:0;max-height:300px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(bad)}</tbody></table></div>` : ((x.items || []).length ? '<div class="note info" style="margin:0">Everything done on time 🎉</div>' : '<div class="muted">No task was due in this period.</div>')}
       ${good.length ? `<details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Done on time — ${good.length}</summary><div class="tbl-wrap" style="padding:0;max-height:260px;overflow:auto"><table class="tbl">${th}<tbody>${itemRows(good)}</tbody></table></div></details>` : ''}
@@ -1958,7 +1978,7 @@ const emStatsC = (a, c, t) => {
 /** Final of row x after the edit — the same as emFmsAvg_ + emFinal_ on the server. ed = {sys: emStatsC result} of the systems in the edit box. */
 const emFinalC = (x, ed) => {
   const isN = v => typeof v === 'number' && isFinite(v);
-  const one = k => { const s = ed[k] || x.sys[k]; const a = ed[k] ? s.a : s.assigned; return s && a ? (s.wc + (s.wot === 'N/A' ? 0 : s.wot)) / 2 : 'N/A'; };
+  const one = k => { if (x.sys[k] && typeof x.sys[k].own === 'number') return x.sys[k].own; const s = ed[k] || x.sys[k]; const a = ed[k] ? s.a : s.assigned; return s && a ? (s.wc + (s.wot === 'N/A' ? 0 : s.wot)) / 2 : 'N/A'; };
   const d = one('del');
   if (x.location === 'Delegation') return isN(d) ? emR2(d) : 'N/A';
   const avg = a => { a = a.filter(isN); return a.length ? a.reduce((s, v) => s + v, 0) / a.length : 'N/A'; };
@@ -2320,23 +2340,24 @@ VIEWS['set/holidays'] = el => {
 
 VIEWS['set/email'] = el => {
   const m = S.data.mail;
-  const KIND = { DEL_ASSIGN: 'New task', DEL_REVISE: 'Date revised', DEL_REMIND: '2-day reminder', DEL_NUDGE: 'Follow-up', CL_TODAY: 'Checklist due today', CL_NUDGE: 'Checklist reminder', CL_ASSIGN: 'New checklist task' };
-  el.innerHTML = `<div id="mailAcct"></div><div id="fmsApps"></div><div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+  const KIND = { DEL_ASSIGN: 'New task', DEL_REVISE: 'Date revised', DEL_REMIND: '2-day reminder', DEL_NUDGE: 'Follow-up', CL_TODAY: 'Checklist due today', CL_NUDGE: 'Checklist reminder', CL_ASSIGN: 'New checklist task', CL_REVISE: 'Checklist dates changed', CL_MOVED: 'Checklist date changed', DAILY: 'Daily email' };
+  el.innerHTML = `<div id="mailAcct"></div>${autoMailCard()}<div id="fmsApps"></div><div class="kpis" style="grid-template-columns:repeat(3,1fr)">
       <div class="kpi"><div class="l">Emails left today</div><div class="v num">${m.quota}</div><div class="s">Gmail daily limit</div></div>
       <div class="kpi"><div class="l">Waiting to send</div><div class="v num">${m.queued}</div><div class="s">sent every 10 minutes</div></div>
-      <div class="kpi"><div class="l">Tomorrow ${esc(S.data.settings.REMINDER_HOUR)}:00 run</div><div class="v num">${m.forecast ? m.forecast[0].total : '—'}</div><div class="s">${m.forecast ? (m.forecast[0].autoMail === 'off' ? 'Delegation automail is OFF' : m.forecast[0].delegation + ' delegation reminder(s) · checklist: manual only') : ''}${m.forecast && m.forecast[0].total > m.quota ? ' · <b style="color:var(--red)">above the daily limit</b>' : ''}</div></div></div>
+      <div class="kpi"><div class="l">Tomorrow ${esc(S.data.settings.REMINDER_HOUR)}:00 run</div><div class="v num">${dailyOn() ? 'ON' : m.forecast ? m.forecast[0].total : '—'}</div><div class="s">${dailyOn() ? 'one email per person with something waiting' : m.forecast ? (m.forecast[0].autoMail === 'off' ? 'No automatic morning email' : m.forecast[0].delegation + ' delegation reminder(s)') : ''}${m.forecast && m.forecast[0].total > m.quota ? ' · <b style="color:var(--red)">above the daily limit</b>' : ''}</div></div></div>
     ${(m.held || []).length ? `<div class="card" style="margin-bottom:20px"><div class="card-h"><div><h2>On hold — ${m.held.length}</h2><div class="sub">Not sent, to protect people from wrong emails. Fix the person's email in Employees and they are sent automatically.</div></div><button class="btn o" data-route="set/employees">Open Employees</button></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Email</th><th>Type</th><th>Reason</th></tr></thead><tbody>${m.held.slice(0, 60).map(h => `<tr><td data-l="Person">${esc(h.name)}</td><td data-l="Email"><span class="mail">${esc(h.to)}</span></td><td data-l="Type">${esc({ DEL_ASSIGN: 'New task', DEL_REVISE: 'Date revised', DEL_REMIND: '2-day reminder', DEL_NUDGE: 'Follow-up', CL_TODAY: 'Checklist today', CL_NUDGE: 'Checklist reminder', CL_ASSIGN: 'New checklist' }[h.kind] || h.kind)}</td><td data-l="Reason" style="color:var(--red)">${esc(h.reason)}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
     <div class="card"><div class="card-h"><h2>Emails</h2><div class="btns"><button class="btn o" id="aFlush">${ic('send', 'sm')} Send waiting now</button><button class="btn o" id="aMorning">${ic('sun', 'sm')} Run morning reminders</button><button class="btn o" id="aRetry">${ic('refresh', 'sm')} Retry failed</button></div></div>
     <div class="card-b" style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;border-bottom:1px solid var(--line2);padding-bottom:18px;margin-bottom:12px">
-      <div style="min-width:220px"><div class="sec-t">Email type</div><select class="inp" id="tKind"><option value="DEL_REMIND">Delegation — 2-day reminder</option><option value="DEL_ASSIGN">Delegation — new task</option><option value="DEL_NUDGE">Delegation — follow-up</option><option value="CL_TODAY">Checklist — due today</option></select></div>
+      <div style="min-width:220px"><div class="sec-t">Email type</div><select class="inp" id="tKind"><option value="DAILY">Daily email</option><option value="DEL_REMIND">Delegation — 2-day reminder</option><option value="DEL_ASSIGN">Delegation — new task</option><option value="DEL_NUDGE">Delegation — follow-up</option><option value="CL_TODAY">Checklist — due today</option></select></div>
       <div style="flex:1;min-width:240px"><div class="sec-t">Preview a real email for</div><select class="inp" id="tPerson">${S.data.employees.filter(e => e.Active).sort((a, b) => a.Name.localeCompare(b.Name)).map(e => `<option value="${esc(e.EmpID)}">${esc(e.Name)}</option>`).join('')}</select></div>
       <button class="btn c" id="aTest">${ic('mail', 'sm')} Send sample to test inbox</button>
       <div class="muted" style="width:100%;font-size:12.5px">Builds the exact email this person would get for one of their real pending tasks and sends it only to <b>${esc(S.data.settings.TEST_EMAIL || S.data.settings.ADMIN_EMAIL)}</b>.</div></div>
     ${m.recent.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>To</th><th>Type</th><th>Queued</th><th>Status</th></tr></thead><tbody>${m.recent.map(r => `<tr><td data-l="To">${esc(r.name)}<div class="sub">${esc(r.to)}</div></td><td data-l="Type">${esc(KIND[r.kind] || r.kind)}</td><td data-l="Queued" class="num">${fmtDT(r.created)}</td><td data-l="Status">${(() => { const st = mailState({ s: r.status, t: r.sent || r.created, test: /^TEST/.test(r.error || ''), why: r.error }); return rmHtml(st.k, st.l, st.d); })()}${r.sent && r.status === 'Sent' ? `<div class="sub">${fmtDT(r.sent)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : emptyState('mail', 'No emails yet')}</div>`;
   drawMailAccount($('#mailAcct')); drawFmsApps($('#fmsApps'));
+  $('#swDaily').onclick = e => toggleDailyMail(e.currentTarget); $('#swNew').onclick = e => toggleAutoMail(e.currentTarget);
   $('#aTest').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_testEmail', $('#tPerson').value, $('#tKind').value); toast('Sample for ' + r.person + ' sent to ' + r.to + (r.emailStatus !== 'ok' ? ' — note: real emails to this person are on hold (' + r.emailStatus + ')' : '')); }));
-  $('#aMorning').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_runMorningNow'); await refresh(`${r.sent} email(s) sent`); }));
+  $('#aMorning').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_runMorningNow'); await refresh(`${r.sent} email(s) sent` + (r.left ? ` · ${r.left} more go out over the next minutes` : '')); }));
   $('#aRetry').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_retryFailed'); await refresh(`${r.sent} email(s) sent`); }));
   $('#aFlush').onclick = e => quiet(busy(e.currentTarget, async () => { const r = await api('api_flushNow'); await refresh(`${r.sent} email(s) sent`); }));
 };
