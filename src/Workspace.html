@@ -16,17 +16,23 @@ nav{display:flex;gap:4px;background:#f1f3f6;padding:4px;border-radius:10px;overf
 main{padding-top:24px;padding-bottom:45px}.hero{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:0 0 18px}.hero h1{font-size:clamp(25px,4vw,34px);font-weight:700;letter-spacing:-.025em}.hero p{color:var(--muted);margin:5px 0 0}.today{white-space:nowrap;color:var(--muted);background:#fff;border:1px solid var(--line);border-radius:7px;padding:7px 11px;font-size:13px}
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:16px}.tile,.panel{background:#fff;border:1px solid var(--line);border-radius:9px;box-shadow:var(--shadow)}.tile{padding:13px 17px}.metric{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;color:inherit}.metric[aria-pressed=true]{border-color:var(--accent);background:var(--tint)}.tile span{color:var(--muted);font-weight:700}.tile strong{display:block;color:var(--accent);font:700 clamp(21px,4vw,31px)/1.15 Exo,Lato,sans-serif;font-variant-numeric:tabular-nums}.tile.alert strong{color:#b72b36}
 .panel{overflow:hidden}.panel-title{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:16px 18px 12px}.panel h2{font-size:21px}.filters{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:0 18px 13px}.status{display:flex;gap:3px;background:#f1f3f6;padding:3px;border-radius:7px}.status button,.plain{border:0;background:transparent;color:var(--ink);border-radius:6px;padding:8px 12px;font-weight:700}.status button[aria-pressed=true]{background:white;color:var(--accent);box-shadow:var(--shadow)}.plain{border:1px solid var(--line);background:white}.filters input,.panel select{min-height:39px;padding:8px 11px;border:1px solid #c8d2de;border-radius:7px;background:#fff;color:var(--ink)}.filters input{flex:1;min-width:140px}.result{font-size:13px;color:var(--muted);white-space:nowrap}
-table{border-collapse:collapse;width:100%;table-layout:fixed}thead{background:var(--tint);color:var(--accent);text-align:left}th,td{padding:11px 12px;vertical-align:middle}td{border-top:1px solid var(--line)}th:first-child,td:first-child{padding-left:18px}th:last-child,td:last-child{padding-right:18px}.source-col{width:145px}.date-col{width:145px}.status-col{width:103px}.action-col{width:135px}.task-name{font-weight:700;overflow-wrap:anywhere;white-space:pre-wrap}.subdate{color:var(--muted);font-size:12px;margin-top:2px}.tag,.state{display:inline-block;padding:4px 8px;border-radius:5px;font-size:12px;font-weight:700;white-space:nowrap}.tag{background:#e3f2fd;color:#154f91}.tag.check{background:#fff0dd;color:#8b3b00}.tag.fms{background:#f3e5f5;color:#63237d}.state{background:#edf1f6;color:#465668}.state.overdue{background:#fdeced;color:#9e2834}.state.done{background:#e7f4eb;color:#225e38}.action{border:0;background:var(--accent);color:white;border-radius:6px;padding:8px 10px;min-height:38px;font-weight:700;white-space:nowrap}.quiet,.empty{color:var(--muted)}.empty{padding:27px 18px}.notice{color:#9e2834;margin:0 0 10px}.notice:empty{display:none}.more{margin:12px 18px}.score-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 18px 18px}.score-grid .tile{box-shadow:none}.score-grid .tile:first-child{background:var(--tint)}.score-grid strong{margin-top:5px}#scoreStatus{margin:0 18px 13px}
+table{border-collapse:collapse;width:100%;table-layout:fixed}thead{background:var(--tint);color:var(--accent);text-align:left}th,td{padding:11px 12px;vertical-align:middle}td{border-top:1px solid var(--line)}th:first-child,td:first-child{padding-left:18px}th:last-child,td:last-child{padding-right:18px}.source-col{width:145px}.date-col{width:145px}.status-col{width:103px}.action-col{width:135px}.task-name{font-weight:700;overflow-wrap:anywhere;white-space:pre-wrap}.subdate{color:var(--muted);font-size:12px;margin-top:2px}.tag,.state{display:inline-block;padding:4px 8px;border-radius:5px;font-size:12px;font-weight:700;white-space:nowrap}.tag{background:#e3f2fd;color:#154f91}.tag.check{background:#fff0dd;color:#8b3b00}.tag.fms{background:#f3e5f5;color:#63237d}.state{background:#edf1f6;color:#465668}.state.overdue{background:#fdeced;color:#9e2834}.state.done{background:#e7f4eb;color:#225e38}.state.held{background:#efeafb;color:#5b3f9e}.action{border:0;background:var(--accent);color:white;border-radius:6px;padding:8px 10px;min-height:38px;font-weight:700;white-space:nowrap}.quiet,.empty{color:var(--muted)}.empty{padding:27px 18px}.notice{color:#9e2834;margin:0 0 10px}.notice:empty{display:none}.more{margin:12px 18px}.score-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0 18px 18px}.score-grid .tile{box-shadow:none}.score-grid .tile:first-child{background:var(--tint)}.score-grid strong{margin-top:5px}#scoreStatus{margin:0 18px 13px}
 dialog{border:1px solid var(--line);border-radius:10px;width:min(440px,calc(100% - 32px));padding:24px;color:var(--ink);box-shadow:0 25px 70px #17233745}dialog::backdrop{background:#17233765}dialog p{overflow-wrap:anywhere}.dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:16px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:850px){.bar-inner{flex-wrap:wrap;padding-top:10px;padding-bottom:8px;gap:6px}.bar-inner nav{order:3;width:100%}.source-col{width:114px}.date-col{width:114px}.action-col{width:110px}th,td{padding-inline:8px}.score-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:620px){.bar-inner,main{padding-inline:12px}main{padding-top:16px}.today{display:none}.metrics{gap:6px}.metric{display:block;padding:9px}.tile span{font-size:12px}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}table,tbody{display:block}tr{display:grid;grid-template-columns:1fr auto;padding:10px 13px;border-top:1px solid var(--line);gap:5px 8px}td,td:first-child,td:last-child{padding:0;border:0}.task-name{grid-column:1/-1;grid-row:1}.task-status{text-align:right}.task-action{text-align:right}.panel-title,.filters{padding-inline:13px}}
 .hero-actions{display:flex;gap:9px;align-items:center}.help-link{color:var(--accent);white-space:nowrap;text-decoration:none;display:inline-block}
 .count-note{margin:-6px 0 16px;color:var(--muted);font-size:13px}
+.day-pick{display:inline-flex;align-items:center;gap:7px;font-weight:700;color:var(--muted)}.day-pick input{padding:7px 9px;border:1px solid var(--line);border-radius:7px;color:var(--ink);background:#fff}.day-pick input:focus{border-color:var(--accent)}.day-pick.on input{border-color:var(--accent);background:var(--tint);color:var(--accent);font-weight:700}.day-btn{border:1px solid var(--line)!important;color:var(--accent)!important;padding:7px 11px!important}
+@media(max-width:620px){.day-pick{flex:1}.day-pick input{flex:1;min-height:38px}}
 .source-filters{display:flex;flex-wrap:wrap;gap:7px;align-items:center;padding:0 18px 14px}
 .source-filters button{display:inline-flex;gap:7px;align-items:center;padding:7px 10px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--muted);font-weight:700}
 .source-filters button[aria-pressed=true]{color:var(--accent);background:var(--tint);border-color:var(--accent)}
 .source-filters .count{min-width:21px;text-align:center;padding:1px 5px;border-radius:5px;background:#eef1f5;color:#48596c;font-size:12px;font-variant-numeric:tabular-nums}
 @media(max-width:620px){.source-filters{padding-inline:13px}.source-filters button{min-height:38px}}
+.proof-ask{border:0;padding:0;margin:14px 0 0;font-size:14px}.proof-ask legend{font-weight:700;padding:0;margin-bottom:6px}.proof-ask .opts{display:flex;gap:8px}.proof-ask label{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:6px;padding:7px 14px;cursor:pointer;font-weight:600}.proof-ask label:has(input:checked){border-color:#1565C0;background:#E3F2FD;color:#0D47A1}
+.proof-pick{display:grid;gap:5px;margin-top:12px;font-weight:700;font-size:14px}.proof-pick input,.proof-pick textarea{font:inherit;font-weight:400;padding:8px;border:1px solid var(--line);border-radius:6px;width:100%}.proof-pick .quiet{font-weight:400;font-size:12.5px}#doneError{margin:10px 0 0}
+.commit{margin-top:16px}.commit .panel-title p{margin:4px 0 0}.commit-form{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr) auto;gap:12px;align-items:end;padding:0 18px 10px}.commit-form label{display:grid;gap:5px;font-weight:700;font-size:14px}.commit-form label span{font-weight:400}.commit-form input{padding:9px 10px;border:1px solid var(--line);border-radius:6px;width:100%;min-height:40px}#commitStatus{margin:0 18px 16px}
+@media(max-width:620px){.commit-form{grid-template-columns:1fr;padding-inline:13px}#commitStatus{margin-inline:13px}}
 </style>
 </head>
 <body>
@@ -41,7 +47,7 @@ dialog{border:1px solid var(--line);border-radius:10px;width:min(440px,calc(100%
 <section id="tasksView" aria-label="My tasks">
 <div class="metrics"><button class="tile metric" id="metricPending" aria-pressed="true"><span>Pending</span><strong id="pending">—</strong></button><button class="tile metric alert" id="metricOverdue" aria-pressed="false"><span>Overdue</span><strong id="overdue">—</strong></button><button class="tile metric" id="metricCompleted" aria-pressed="false"><span>Completed</span><strong id="completed">—</strong></button></div>
 <p class="count-note">Overdue counts pending tasks planned before today (IST).</p>
-<div class="panel"><div class="panel-title"><h2 id="listTitle">All Tasks</h2><span class="result" id="result"></span></div><div class="filters"><div class="status" aria-label="Task status"><button id="open" aria-pressed="true">Pending</button><button id="closed" aria-pressed="false">Completed</button></div><label class="sr" for="search">Search tasks</label><input id="search" type="search" placeholder="Search tasks"></div>
+<div class="panel"><div class="panel-title"><h2 id="listTitle">All Tasks</h2><span class="result" id="result"></span></div><div class="filters"><div class="status" aria-label="Task status"><button id="open" aria-pressed="true">Pending</button><button id="closed" aria-pressed="false">Completed</button><button id="held" aria-pressed="false" hidden>On hold</button></div><label class="sr" for="search">Search tasks</label><input id="search" type="search" placeholder="Search tasks"><label class="day-pick" for="day"><span>Date</span><input id="day" type="date" aria-label="Show tasks of one date"></label><button class="plain day-btn" id="dayToday" type="button">Today</button><button class="plain day-btn" id="dayClear" type="button" hidden>All dates</button></div>
 <div id="sourceFilters" class="source-filters" role="group" aria-label="Filter by task source">
 <button data-source="" aria-pressed="true">All sources <span class="count">—</span></button>
 <button data-source="Delegation" aria-pressed="false">Delegation <span class="count">—</span></button>
@@ -57,8 +63,23 @@ dialog{border:1px solid var(--line);border-radius:10px;width:min(440px,calc(100%
 <div class="panel-title"><h2>My EM score</h2><label>Period <select id="period"><option value="week">This week</option><option value="last">Last week</option><option value="month">This month</option><option value="lastMonth">Last month</option></select></label></div>
 <p class="quiet" id="scoreStatus" role="status"></p><div id="scores" class="score-grid"></div>
 </section>
+<section id="commitView" class="panel commit" aria-label="My commitment" hidden>
+<div class="panel-title"><div><h2>My commitment</h2><p class="quiet" id="commitWeeks">Commit to the EM score you will reach next week.</p></div></div>
+<div id="commitTiles" class="score-grid"></div>
+<form id="commitForm" class="commit-form">
+<label for="commitTarget">Next Week's Commitment <span class="quiet">(−100 to 0, 0 = best)</span><input id="commitTarget" type="number" min="-100" max="0" step="0.01" inputmode="decimal" required></label>
+<label for="commitNote">Note <span class="quiet">(optional)</span><input id="commitNote" type="text" maxlength="300" placeholder="How will you reach it?"></label>
+<button class="action" id="commitSave">Save commitment</button>
+</form>
+<p class="quiet" id="commitStatus" role="status"></p>
+</section>
 </main>
-<dialog id="confirm" aria-labelledby="confirmTitle"><h2 id="confirmTitle">Mark task done?</h2><p id="taskToConfirm"></p><div class="dialog-actions"><form method="dialog"><button class="plain" autofocus>Cancel</button></form><button class="action" id="confirmDone">Mark done</button></div></dialog>
+<dialog id="confirm" aria-labelledby="confirmTitle"><h2 id="confirmTitle">Mark task done?</h2><p id="taskToConfirm"></p>
+<fieldset class="proof-ask" id="proofAsk"><legend>Proof? <span class="quiet" style="font-weight:400">(choose one)</span></legend><div class="opts"><label><input type="radio" name="proofChoice" value="Yes"> Yes — I'll attach it</label><label><input type="radio" name="proofChoice" value="No"> No</label></div></fieldset>
+<label class="proof-pick" for="proofFile" id="proofBox" hidden><span id="proofLabel">Proof (photo, screenshot or PDF)</span><input id="proofFile" type="file" accept="image/*,application/pdf"><span class="quiet" id="proofName">Image or PDF · max 10 MB</span></label>
+<label class="proof-pick" for="doneNote"><span>Note <span class="quiet">(optional)</span></span><textarea id="doneNote" rows="2" maxlength="1000" placeholder="Anything to tell your manager"></textarea></label>
+<p class="notice" id="doneError" role="alert"></p>
+<div class="dialog-actions"><form method="dialog"><button class="plain" autofocus>Cancel</button></form><button class="action" id="confirmDone">Mark done</button></div></dialog>
 <div class="sr" id="announcer" role="status"></div>
 <script>
 'use strict';
@@ -77,17 +98,42 @@ async function request(action, extra = {}) {
 function failure(error, tryAgain) { notice.textContent = error.message; retry.hidden = !tryAgain; retry.onclick = tryAgain || null; notice.scrollIntoView({block:'nearest'}); }
 function resetNotice() { notice.textContent = ''; retry.hidden = true; }
 function element(tag, text, className) { const node=document.createElement(tag); node.textContent=text; if(className) node.className=className; return node; }
-function chooseTask(task) { selected = task; byId('taskToConfirm').textContent = task.task; byId('confirm').showModal(); }
-function isOverdue(task, today) { return !task.done && !!task.due && task.due < today; }
+function chooseTask(task) {
+  selected = task; byId('taskToConfirm').textContent = task.task;
+  byId('proofFile').value = ''; byId('doneNote').value = ''; byId('doneError').textContent = '';
+  document.querySelectorAll('input[name=proofChoice]').forEach(r => { r.checked = false; });
+  byId('proofBox').hidden = true;
+  byId('proofLabel').textContent = 'Proof (photo, screenshot or PDF) — required';
+  byId('proofName').textContent = 'Image or PDF · max 10 MB';
+  byId('confirm').showModal();
+}
+async function prepProof(file) {
+  if (!file) return null;
+  const b64 = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(f); });
+  if (file.type === 'application/pdf') { if (file.size > 10e6) throw new Error('PDF must be under 10 MB.'); return { name: file.name, mime: file.type, data: await b64(file) }; }
+  if (!/^image\//.test(file.type)) throw new Error('Please attach an image or PDF.');
+  try {   // photos are made smaller (max 1600 px) so they upload quickly on mobile data
+    const url = URL.createObjectURL(file);
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+    c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+    return { name: file.name, mime: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.82).split(',')[1] };
+  } catch (e) { if (file.size > 10e6) throw new Error('Image must be under 10 MB.'); return { name: file.name, mime: file.type, data: await b64(file) }; }
+}
+function isOverdue(task, today) { return !task.done && !task.held && !!task.due && task.due < today; }   // a task on hold is never overdue
 function render() {
   if (!data) return;
   const scoped = data.tasks.filter(task => !source || task.source === source);
-  const pending = scoped.filter(task => !task.done);
+  const pending = scoped.filter(task => !task.done && !task.held), heldN = data.tasks.filter(t => t.held).length;
   byId('pending').textContent = pending.length;
-  byId('completed').textContent = scoped.length - pending.length;
+  byId('completed').textContent = scoped.filter(task => task.done).length;
+  byId('held').hidden = !heldN && status !== 'held'; byId('held').textContent = 'On hold (' + heldN + ')';
   byId('overdue').textContent = pending.filter(task => isOverdue(task,data.today)).length;
-  const search=byId('search').value.trim().toLowerCase();
-  const matching=data.tasks.filter(t => t.done === (status === 'completed') && (status !== 'overdue' || isOverdue(t,data.today)) && String(t.task).toLowerCase().includes(search));
+  const search=byId('search').value.trim().toLowerCase(), day=byId('day').value;
+  byId('dayClear').hidden=!day; byId('day').parentElement.classList.toggle('on',!!day);
+  const onDay=t => !day || t.due===day;   // one date picked: only the tasks planned for that date
+  const matching=data.tasks.filter(t => onDay(t) && (status === 'all' || (status === 'held' ? !!t.held : !t.held && t.done === (status === 'completed'))) && (status !== 'overdue' || isOverdue(t,data.today)) && String(t.task).toLowerCase().includes(search));
   const tasks=matching.filter(t=>!source || t.source===source);
   const counts=new Map();
   for (const task of matching) counts.set(task.source,(counts.get(task.source)||0)+1);
@@ -98,16 +144,20 @@ function render() {
     button.querySelector('.count').textContent=notApplicable?'N/A':key?(counts.get(key)||0):matching.length;
   });
   tasks.sort((a,b) => status === 'completed' ? (b.completed||b.due).localeCompare(a.completed||a.due) : (a.due || '9999').localeCompare(b.due || '9999'));
-  byId('open').setAttribute('aria-pressed', status !== 'completed');
+  byId('open').setAttribute('aria-pressed', status === 'pending' || status === 'overdue');
   byId('closed').setAttribute('aria-pressed', status === 'completed');
+  byId('held').setAttribute('aria-pressed', status === 'held');
   byId('metricPending').setAttribute('aria-pressed',status==='pending');
   byId('metricOverdue').setAttribute('aria-pressed',status==='overdue');
   byId('metricCompleted').setAttribute('aria-pressed',status==='completed');
-  byId('listTitle').textContent=source || 'All Tasks';
-  byId('result').textContent=tasks.length ? Math.min(tasks.length,limit)+' of '+tasks.length+' tasks' : '';
+  byId('listTitle').textContent=(source || 'All Tasks')+(day?' · '+date(day):'');
+  const dayAll=day?data.tasks.filter(t=>t.due===day && (!source || t.source===source)):[], dayDone=dayAll.filter(t=>t.done).length, dayHeld=dayAll.filter(t=>t.held).length;
+  byId('result').textContent=day ? (dayAll.length-dayDone-dayHeld)+' pending · '+dayDone+' completed'+(dayHeld?' · '+dayHeld+' on hold':'')+' on '+date(day) : tasks.length ? Math.min(tasks.length,limit)+' of '+tasks.length+' tasks' : '';
   byId('empty').hidden=tasks.length>0;
   byId('taskTable').hidden=tasks.length===0;
-  byId('empty').textContent=source==='FMS' && !data.tasks.some(t=>t.source==='FMS') ? 'FMS is N/A for your account.' : 'No tasks match this view.';
+  byId('empty').textContent=source==='FMS' && !data.tasks.some(t=>t.source==='FMS') ? 'FMS is N/A for your account.'
+    : day ? (dayAll.length && status !== 'all' ? 'No '+(status==='completed'?'completed':status==='overdue'?'overdue':'pending')+' tasks on '+date(day)+'. '+(status==='completed'?'Pending':'Completed')+' has '+(status==='completed'?dayAll.length-dayDone:dayDone)+'.' : 'No tasks planned for '+date(day)+'.')
+    : status==='held' ? 'No task of yours is on hold.' : 'No tasks match this view.';
   byId('items').replaceChildren(...tasks.slice(0,limit).map(task => {
     const item=element('tr',''), sourceCell=element('td',''), action=element('td','','task-action');
     const late=isOverdue(task,data.today);
@@ -115,9 +165,10 @@ function render() {
     const dateCell=element('td',task.due ? date(task.due) : '—');
     if(task.done && task.completed) dateCell.append(element('div','Done '+date(task.completed),'subdate'));
     const state=element('td','','task-status');
-    state.append(element('span',task.done?'Completed':late?'Overdue':'Pending','state'+(task.done?' done':late?' overdue':'')));
+    state.append(element('span',task.done?'Completed':task.held?'On hold':late?'Overdue':'Pending','state'+(task.done?' done':task.held?' held':late?' overdue':'')));
+    if(task.held) state.title='Put on hold by HR'+(task.holdReason?': '+task.holdReason:'')+' — not counted in your score';
     if(task.canComplete){const button=element('button','Mark done','action');button.setAttribute('aria-label','Mark done: '+task.task);button.onclick=()=>chooseTask(task);action.append(button);}
-    else if(!task.done) action.append(element('span',task.type==='fms'?'Tracked in FMS':task.due?'On due date':'—','quiet'));
+    else if(!task.done) action.append(element('span',task.held?'Held by HR':task.type==='fms'?'Tracked in FMS':task.type==='del'?'Done by HR':task.due?'On due date':'—','quiet'));
     item.append(sourceCell,element('td',task.task,'task-name'),dateCell,state,action);
     return item;
   }));
@@ -146,13 +197,36 @@ async function loadScore() {
     byId('scores').replaceChildren(...cards.map(([label,value])=>{const card=element('div','','tile');card.append(element('span',label),element('strong',value ?? 'N/A'));return card;}));
   } catch(error){if(ticket===scoreRequest && view==='score'){byId('scoreStatus').textContent='Scores could not be loaded.';failure(error,loadScore);}}
 }
+const fmtScore = v => v === null || v === undefined || v === '' || !isFinite(Number(v)) ? 'N/A' : Number(v).toFixed(2);
+const weekLabel = monday => { const end = new Date(monday + 'T00:00:00Z'); end.setUTCDate(end.getUTCDate() + 5); return date(monday) + ' – ' + date(end.toISOString().slice(0, 10)); };
+function showCommits(c) {
+  byId('commitWeeks').textContent = 'Commit to the EM score you will reach next week (' + weekLabel(c.weeks.next) + '). This week’s target is what was committed last week.';
+  const diff = c.last == null || c.week == null || !isFinite(Number(c.last)) || !isFinite(Number(c.week)) ? null : Number(c.week) - Number(c.last);
+  const tiles = [['Last Week', fmtScore(c.last)], ['This Week (so far)', fmtScore(c.week)], ['Difference', diff == null ? 'N/A' : (diff > 0 ? '+' : '') + diff.toFixed(2)], ["This Week's Target", c.target ? fmtScore(c.target.target) : '—']];
+  byId('commitTiles').replaceChildren(...tiles.map(([label, value]) => { const card = element('div', '', 'tile'); card.append(element('span', label), element('strong', value)); return card; }));
+  byId('commitTarget').value = c.next ? c.next.target : '';
+  byId('commitNote').value = c.next ? c.next.note : '';
+  const by = c.next && c.next.by && !/^Employee/.test(c.next.by) ? ' (set by HR / Director)' : '';
+  byId('commitStatus').textContent = c.next ? 'Committed for next week: ' + fmtScore(c.next.target) + by + '. You can change it until the week starts.' : 'You have not committed to next week yet.';
+}
+async function loadCommits() {
+  byId('commitStatus').textContent = 'Loading your commitment…';
+  try { showCommits(await request('commits')); } catch (error) { byId('commitStatus').textContent = 'Your commitment could not be loaded. ' + error.message; }
+}
+byId('commitForm').onsubmit = async event => {
+  event.preventDefault();
+  const button = byId('commitSave'); button.disabled = true; button.textContent = 'Saving…'; resetNotice();
+  try { showCommits(await request('commit', { target: byId('commitTarget').value, note: byId('commitNote').value })); byId('announcer').textContent = 'Commitment saved.'; }
+  catch (error) { failure(error); }
+  finally { button.disabled = false; button.textContent = 'Save commitment'; }
+};
 function switchView(next) {
   const isScore=next==='score';
   view=isScore?'score':'tasks'; resetNotice();
   document.body.dataset.module=isScore?'EM Score':'';
-  byId('tasksView').hidden=isScore; byId('scoreView').hidden=!isScore;
+  byId('tasksView').hidden=isScore; byId('scoreView').hidden=!isScore; byId('commitView').hidden=!isScore;
   byId('modules').querySelectorAll('button').forEach(button=>button.setAttribute('aria-pressed',button.dataset.view===next));
-  if(isScore) { loadScore(); return; }
+  if(isScore) { loadScore(); loadCommits(); return; }
   if(data) render(); else loadTasks();
 }
 byId('modules').querySelectorAll('button').forEach(button=>button.onclick=()=>switchView(button.dataset.view));
@@ -164,13 +238,26 @@ function chooseStatus(next) {status=next;limit=30;render();}
 byId('open').onclick=byId('metricPending').onclick=()=>chooseStatus('pending');
 byId('closed').onclick=byId('metricCompleted').onclick=()=>chooseStatus('completed');
 byId('metricOverdue').onclick=()=>chooseStatus('overdue');
+byId('held').onclick=()=>chooseStatus('held');
 byId('search').oninput=()=>{limit=30;render();};
+// a picked date shows ALL its tasks (pending + completed); Pending / Completed then narrow it
+byId('day').onchange=()=>{limit=30;status=byId('day').value?'all':(status==='all'?'pending':status);render();};
+byId('dayToday').onclick=()=>{if(!data)return;byId('day').value=data.today;limit=30;status='all';render();};
+byId('dayClear').onclick=()=>{byId('day').value='';limit=30;if(status==='all')status='pending';render();};
 byId('more').onclick=()=>{limit+=30;render();};
+// Proof? Yes → the file picker appears and a file is required · No → mark done straight away
+document.querySelectorAll('input[name=proofChoice]').forEach(r => r.onchange = () => { byId('proofBox').hidden = r.value !== 'Yes' || !r.checked; byId('doneError').textContent = ''; if (!byId('proofBox').hidden) byId('proofFile').focus(); });
 byId('confirmDone').onclick=async function(){
-  const task=selected; this.disabled=true; this.textContent='Saving…';
+  const task=selected, choice=(document.querySelector('input[name=proofChoice]:checked')||{}).value||'';
+  const file=choice==='Yes'?byId('proofFile').files[0]:null;
+  if(!choice){byId('doneError').textContent='Please choose Proof: Yes or No.';document.querySelector('input[name=proofChoice]').focus();return;}
+  if(choice==='Yes' && !file){byId('doneError').textContent='You chose Proof: Yes — please attach the proof, or choose No.';byId('proofFile').focus();return;}
+  let proof=null;
+  try{proof=await prepProof(file);}catch(error){byId('doneError').textContent=error.message;return;}
+  this.disabled=true; this.textContent='Saving…';
   byId('confirm').close(); resetNotice();
   try {
-    await request('done',{type:task.type,id:task.id});
+    await request('done',{type:task.type,id:task.id,remarks:byId('doneNote').value,proof,proofChoice:choice});
     await loadTasks();
     byId('announcer').textContent='Task marked done.';
     (byId('items').querySelector('button') || byId('open')).focus();

@@ -39,17 +39,21 @@ const SHEET = {
   ADJ: 'EmAdjust',
   FMS: 'FmsSteps',               // steps of the FMS Google Sheets (D2C, Hiring, Firing), read by Fms.gs — never typed into
   COMMIT: 'EmCommit',            // EM Score commitment of one person for one week (Old vs New tab)
+  SCOREMAIL: 'ScoreEmails',      // log of every "Send Score Email" (EM Score → person)
 };
 
 /** Column order of every table. NEVER reorder existing columns after go-live — only append. */
 const COLS = {
   Employees: ['EmpID', 'Name', 'DelegationName', 'ChecklistName', 'Email', 'Phone', 'Department', 'Location', 'Active', 'CreatedAt', 'UpdatedAt',
-    'EmailOK'],   // "Shared OK" = admin confirmed this person really uses an inbox shared with someone else
+    'EmailOK',    // "Shared OK" = admin confirmed this person really uses an inbox shared with someone else
+    'AlsoIn',     // 'ZV' / 'Alco' = also works for the other company (shown under both in Employees); '' = only the company of Location
+    'InHRList'],  // 'No' = not in HR's department list (shown in its own group so HR can decide); '' = listed
   Delegation: ['TaskID', 'EmpID', 'Name', 'DelegationName', 'Phone', 'Email', 'Task', 'PlannedDate', 'Status',
     'RevisionNo', 'RootTaskID', 'ParentTaskID', 'RevisionReason', 'CreatedAt', 'CreatedBy',
     'ReminderSentAt', 'CompletedAt', 'CompletedBy', 'OnTime', 'DelayDays', 'ProofURL', 'Remarks',
     'DeletedAt', 'DeletedReason', 'PrevStatus',   // delete = Status "Cancelled" + who/why; PrevStatus lets Restore put it back
-    'OldName', 'FirstDate', 'Revision1', 'Revision2', 'TotalRevisions'],   // tasks from the old Delegation app: its own cells, exactly as they were
+    'OldName', 'FirstDate', 'Revision1', 'Revision2', 'TotalRevisions',   // tasks from the old Delegation app: its own cells, exactly as they were
+    'HeldAt', 'HoldReason'],   // On Hold: when and why (HR) — a held task is out of the EM Score and gets no emails until resumed
   ChecklistSchedules: ['ScheduleID', 'EmpID', 'Name', 'Email', 'Department', 'Task', 'Freq', 'Weekdays', 'MonthDay',
     'StartDate', 'EndDate', 'Active', 'CreatedAt', 'UpdatedAt', 'Notes',
     'FixedDates', 'FixedUntil',   // exact old-system dates (csv yyyy-MM-dd) used until FixedUntil; the rule takes over after it
@@ -57,7 +61,8 @@ const COLS = {
   Checklist: ['Task ID', 'Name', 'Email of Person Accountable', 'Department', 'Task', 'Freq', 'Planned', 'Actual', 'Status',
     'ScheduleID', 'EmpID', 'DueDay', 'OnTime', 'DelayDays', 'CompletedBy', 'ProofURL', 'Remarks', 'ReminderSentAt', 'CreatedAt',
     'MovedFrom',                               // original due day when one occurrence was moved by Edit (so the rule does not re-create it)
-    'DeletedAt', 'DeletedReason', 'PrevStatus'],
+    'DeletedAt', 'DeletedReason', 'PrevStatus',
+    'ProofChoice'],                            // employee's answer when marking done: 'Yes' (proof attached) / 'No' (done without proof) — 15 Dec 2026
   Holidays: ['Date', 'Name'],
   EmailQueue: ['QueueID', 'EmpID', 'To', 'Name', 'Kind', 'RefID', 'Payload', 'CreatedAt', 'Status', 'SentAt', 'Error'],
   ActivityLog: ['At', 'Actor', 'Action', 'RefID', 'Details'],
@@ -67,6 +72,7 @@ const COLS = {
   FmsSteps: ['Key', 'Sys', 'EmpID', 'Doer', 'Ref', 'StepNo', 'Step', 'SheetPlanned', 'Planned', 'Actual', 'Note'],
   // the EM Score a person commits to reach in one week (Week = its Monday, yyyy-MM-dd; Target −100 … 0) — one row per person and week
   EmCommit: ['EmpID', 'Name', 'Week', 'Target', 'Note', 'CreatedAt', 'CreatedBy', 'UpdatedAt'],
+  ScoreEmails: ['SentAt', 'EmpID', 'Name', 'Email', 'Period', 'PeriodFrom', 'PeriodTo', 'Final', 'SentBy', 'Status', 'Error'],
 };
 
 /** Display formats for date columns. */
@@ -81,11 +87,12 @@ const DATE_FMT = {
   EmAdjust: { CreatedAt: 'dd/MM/yyyy HH:mm:ss' },
   FmsSteps: { SheetPlanned: 'dd/MM/yyyy HH:mm:ss', Planned: 'dd/MM/yyyy HH:mm:ss', Actual: 'dd/MM/yyyy HH:mm:ss' },
   EmCommit: { CreatedAt: 'dd/MM/yyyy HH:mm:ss', UpdatedAt: 'dd/MM/yyyy HH:mm:ss' },
+  ScoreEmails: { SentAt: 'dd/MM/yyyy HH:mm:ss' },
 };
 
 /** Columns forced to plain text (so phone numbers / IDs / task text never get auto-converted). */
 const TEXT_COLS = {
-  Employees: ['EmpID', 'Name', 'DelegationName', 'ChecklistName', 'Email', 'Phone', 'Department', 'Location', 'EmailOK'],
+  Employees: ['EmpID', 'Name', 'DelegationName', 'ChecklistName', 'Email', 'Phone', 'Department', 'Location', 'EmailOK', 'AlsoIn', 'InHRList'],
   Delegation: ['TaskID', 'EmpID', 'Name', 'DelegationName', 'Phone', 'Email', 'Task', 'Status', 'RootTaskID', 'ParentTaskID', 'RevisionReason', 'CreatedBy', 'CompletedBy', 'OnTime', 'ProofURL', 'Remarks', 'DeletedReason', 'PrevStatus', 'OldName', 'TotalRevisions'],
   ChecklistSchedules: ['ScheduleID', 'EmpID', 'Name', 'Email', 'Department', 'Task', 'Freq', 'Weekdays', 'MonthDay', 'Notes', 'FixedDates', 'FixedUntil', 'DueTime'],
   Checklist: ['Name', 'Email of Person Accountable', 'Department', 'Task', 'Freq', 'Status', 'ScheduleID', 'EmpID', 'DueDay', 'OnTime', 'CompletedBy', 'ProofURL', 'Remarks', 'MovedFrom', 'DeletedReason', 'PrevStatus'],
@@ -95,6 +102,7 @@ const TEXT_COLS = {
   EmAdjust: ['AdjID', 'EmpID', 'Name', 'Sys', 'Date', 'Reason', 'CreatedBy', 'Status'],
   FmsSteps: ['Key', 'Sys', 'EmpID', 'Doer', 'Ref', 'Step', 'Note'],
   EmCommit: ['EmpID', 'Name', 'Week', 'Note', 'CreatedBy'],
+  ScoreEmails: ['EmpID', 'Name', 'Email', 'Period', 'PeriodFrom', 'PeriodTo', 'SentBy', 'Status', 'Error'],
 };
 
 /* =========================================================================
@@ -279,7 +287,7 @@ function installTriggers() {
  * SETTINGS
  * ========================================================================= */
 
-const SETTING_KEYS = ['ORG_NAME', 'ADMIN_EMAIL', 'TEST_MODE', 'TEST_EMAIL', 'CC_ADMIN', 'REMINDER_HOUR', 'WEBAPP_URL', 'PROOF_VIEWERS', 'AUTO_MAIL', 'EM_LIVE_SHEET_ID'];
+const SETTING_KEYS = ['ORG_NAME', 'ADMIN_EMAIL', 'TEST_MODE', 'TEST_EMAIL', 'CC_ADMIN', 'REMINDER_HOUR', 'WEBAPP_URL', 'PROOF_VIEWERS', 'AUTO_MAIL', 'DAILY_MAIL', 'EM_LIVE_SHEET_ID', 'HELPDESK_EMAIL'];
 
 function getSetting_(key, def) {
   const v = PropertiesService.getScriptProperties().getProperty(key);
@@ -291,13 +299,17 @@ function getSettings_() {
     ORG_NAME: getSetting_('ORG_NAME', APP.ORG),
     ADMIN_EMAIL: getSetting_('ADMIN_EMAIL', ''),
     TEST_MODE: getSetting_('TEST_MODE', 'on'),
-    AUTO_MAIL: getSetting_('AUTO_MAIL', 'on'),
-    EM_LIVE_SHEET_ID: emLiveId_(),   // Delegation automail (2-day reminder + new-task / revised emails)
+    AUTO_MAIL: getSetting_('AUTO_MAIL', 'on'),       // new-task emails (Delegation + Checklist)
+    DAILY_MAIL: getSetting_('DAILY_MAIL', 'off'),   // one email per person every working morning
+    DAILY_LAST: getSetting_('DAILY_LAST', ''),
+    DAILY_SKIP: DAILY_SKIP,   // people left out of the daily email
+    EM_LIVE_SHEET_ID: emLiveId_(),
     TEST_EMAIL: getSetting_('TEST_EMAIL', '') || (function () { try { return Session.getEffectiveUser().getEmail(); } catch (e) { return ''; } })(),
     CC_ADMIN: getSetting_('CC_ADMIN', 'no'),
     REMINDER_HOUR: getSetting_('REMINDER_HOUR', '9'),
     WEBAPP_URL: webAppUrl_(),
     PROOF_VIEWERS: getSetting_('PROOF_VIEWERS', ''),
+    HELPDESK_EMAIL: getSetting_('HELPDESK_EMAIL', 'pc.zvsteels@gmail.com'),   // where Help Desk requests are emailed (server version)
     PROOF_FOLDER_URL: (function () { try { return DriveApp.getFolderById(ensureProofFolder_()).getUrl(); } catch (e) { return ''; } })(),
     SHEET_URL: SpreadsheetApp.getActive().getUrl(),
   };
@@ -313,8 +325,10 @@ function api_saveSettings(token, s) {
   }
   if (s.ADMIN_EMAIL && !isEmail_(s.ADMIN_EMAIL)) throw new Error('Reply-to email is not valid.');
   if (s.TEST_EMAIL && !isEmail_(s.TEST_EMAIL)) throw new Error('Test email is not valid.');
+  if (s.HELPDESK_EMAIL !== undefined && !isEmail_(s.HELPDESK_EMAIL)) throw new Error('Help Desk email is not valid.');
   if (s.TEST_MODE !== undefined && ['on', 'off'].indexOf(s.TEST_MODE) < 0) throw new Error('Test mode must be on or off.');
   if (s.AUTO_MAIL !== undefined && ['on', 'off'].indexOf(s.AUTO_MAIL) < 0) throw new Error('Automail must be on or off.');
+  if (s.DAILY_MAIL !== undefined && ['on', 'off'].indexOf(s.DAILY_MAIL) < 0) throw new Error('Daily email must be on or off.');
   const viewers = String(s.PROOF_VIEWERS || '').split(/[,\s;]+/).filter(Boolean);
   viewers.forEach(function (v) { if (!isEmail_(v)) throw new Error('Proof viewer "' + v + '" is not a valid email.'); });
   if (s.EM_LIVE_SHEET_ID !== undefined) {
@@ -393,11 +407,15 @@ function sh_(name) {
 
 function removedEmployee_(id, sheet, record) {
   id = String(id);
+  // deleted from the EM dashboard (api_emDeleteEmployee): gone from Employees and the EM Score; their old tasks stay as history
+  if ((sheet === undefined || sheet === SHEET.EMP) && deletedEmpIds_().indexOf(id) >= 0) return true;
   // Vijay's Delegation and ALCO records retain his original ID. His EM exclusion still applies.
   // All his checklist schedules / items are ALCO Factory (task IDs "AF-…", schedule IDs "S…"), so they are all kept.
   if (id === 'ID-35' && (sheet === SHEET.EMP || sheet === SHEET.DEL || sheet === SHEET.SCH || sheet === SHEET.CL)) return false;
   return ['ID-13', 'ID-35', 'ID-39'].indexOf(id) >= 0;
 }
+function deletedEmpIds_() { return String(getSetting_('DELETED_EMP_IDS', '')).split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
+
 function readAll_(name) {
   const s = sh_(name);
   const cols = COLS[name];
@@ -571,6 +589,7 @@ function empToClient_(e) {
   return {
     EmpID: String(e.EmpID), Name: e.Name, DelegationName: e.DelegationName, ChecklistName: e.ChecklistName,
     Email: e.Email, Phone: String(e.Phone || ''), Department: e.Department, Location: e.Location, Active: isActive_(e), EmailOK: e.EmailOK || '',
+    AlsoIn: e.AlsoIn || '', InHRList: e.InHRList || '',
   };
 }
 
@@ -580,7 +599,7 @@ function api_saveEmployee(token, f) {
     const name = String(f.Name || '').trim();
     const email = String(f.Email || '').trim().toLowerCase();
     if (!name) throw new Error('Name is required.');
-    if (!isEmail_(email)) throw new Error('A valid email is required — reminders are sent to it.');
+    if (email && !isEmail_(email)) throw new Error('This email is not valid. Leave it empty if the person has none yet (no emails are sent to them).');
     const all = getEmployees_();
     let empId = String(f.EmpID || '').trim();
     const isNew = !f._existing;
@@ -607,8 +626,13 @@ function api_saveEmployee(token, f) {
       ChecklistName: String(f.ChecklistName || '').trim() || name,
       Email: email, Phone: phone, Department: String(f.Department || '').trim(), Location: String(f.Location || '').trim(),
       Active: f.Active === false ? false : true, UpdatedAt: new Date(),
+      AlsoIn: f.AlsoIn === undefined ? (old ? old.AlsoIn || '' : '') : (/^(ZV|Alco)$/.test(String(f.AlsoIn)) ? String(f.AlsoIn) : ''),
+      InHRList: f.InHRList === undefined ? (old ? old.InHRList || '' : '') : (String(f.InHRList) === 'No' ? 'No' : ''),
       EmailOK: (before && String(before.Email).toLowerCase() === email) ? (f.EmailOK !== undefined ? f.EmailOK : before.EmailOK || '') : (f.EmailOK || ''),
     };
+    if (!isNew && old && isActive_(old) && rec.Active === false && openWorkCount_(openWork_(empId))) {
+      throw new Error(name + ' still has open tasks. Use "Remove" in Employees — it lets you choose who takes all of them over.');
+    }
     if (isNew) {
       rec.CreatedAt = new Date();
       appendRows_(SHEET.EMP, [rec]);
@@ -702,7 +726,7 @@ function markEmNameEdited_(empId) {
 /** Keep pending tasks pointed at the latest email / phone of the employee. History stays untouched. */
 function propagateEmployeeContact_(e) {
   readAll_(SHEET.DEL).forEach(function (t) {
-    if (String(t.EmpID) === String(e.EmpID) && t.Status === 'Pending' &&
+    if (String(t.EmpID) === String(e.EmpID) && (t.Status === 'Pending' || t.Status === 'On Hold') &&
       (t.Email !== e.Email || t.Name !== e.Name || t.DelegationName !== e.DelegationName || String(t.Phone) !== String(e.Phone))) {
       updateObj_(SHEET.DEL, t._row, { Email: e.Email, Name: e.Name, DelegationName: e.DelegationName, Phone: e.Phone });
     }
@@ -805,13 +829,13 @@ function api_bootstrap(token) {
   return {
     today: today,
     now: stamp_(new Date()),
-    checklistRoster: CHECKLIST_ROSTER,
+    checklistRoster: checklistRosterLive_(),
     version: APP.VERSION,
     settings: getSettings_(),
     employees: (function () { const all = getEmployees_(); const owners = emailOwners_(all); return all.map(function (e) { const o = empToClient_(e); o.lastMail = byEmp[String(e.EmpID)] || null; o.emailHealth = emailHealth_(e, owners); return o; }); })(),
     holidays: Object.keys(hol).sort().map(function (k) { return { date: k, name: hol[k] }; }),
     delegation: del.filter(function (t) {
-      return t.Status === 'Pending' || (t.Status === 'Completed' && (t.CompletedAt ? ymd_(t.CompletedAt) : ymd_(t.PlannedDate)) >= cutoffDel) ||
+      return t.Status === 'Pending' || t.Status === 'On Hold' || (t.Status === 'Completed' && (t.CompletedAt ? ymd_(t.CompletedAt) : ymd_(t.PlannedDate)) >= cutoffDel) ||
         ((t.Status === 'Week Shifted' || t.Status === 'Cancelled') && ymd_(t.PlannedDate) >= cutoffDel);
     }).map(function (t) { const o = delToClient_(t); o.mail = byRef[String(t.TaskID)] || {}; return o; }),
     checklist: cl.filter(function (c) {
@@ -833,4 +857,31 @@ function api_bootstrap(token) {
       }),
     },
   };
+}
+
+
+/**
+ * Checklist people per company = the fixed roster (ChecklistRoster.gs) + every active employee added later in Employees
+ * (9 Dec 2026: Nausheen was added but appeared in neither checklist). Company comes from Location: "Alco - …" → ALCO, else ZV.
+ */
+function checklistRosterLive_() {
+  const r = JSON.parse(JSON.stringify(CHECKLIST_ROSTER));
+  const lc = function (x) { return String(x || '').trim().toLowerCase(); };
+  getEmployees_().forEach(function (e) {
+    if (!isActive_(e)) return;
+    const strip = function (x) { return String(x || '').replace(/\s*\(\s*(zv|alco)[^)]*\)\s*$/i, '').trim(); };   // "(Alco Office)", "( ZV Factory)", "(Alco- Factory)"…
+    const raw = strip(e.ChecklistName || e.Name);
+    if (!raw) return;
+    const alias = Object.keys(r.aliases).filter(function (n) { return lc(n) === lc(raw); })[0];
+    const key = alias ? r.aliases[alias] : raw;
+    const co = /^alco/i.test(String(e.Location || '')) ? 'Alco' : 'ZV';
+    // already there under the same name, the full name, or a short first name ("Veena" for "Veena Gawde")
+    const names = [key, raw, strip(e.Name)].map(lc);
+    const keys = Object.keys(r.companies[co]);
+    const hit = keys.filter(function (n) { return names.indexOf(lc(n)) >= 0; })[0] ||
+      keys.filter(function (n) { return names.some(function (x) { return x.indexOf(lc(n) + ' ') === 0; }); })[0];
+    if (!hit) r.companies[co][key] = String(e.Department || '').trim() || 'Other';
+    else if (lc(hit) !== lc(key) && !alias) r.aliases[raw] = hit;   // "Veena Gawde" → "Veena": the page looks people up by exact name / alias only
+  });
+  return r;
 }

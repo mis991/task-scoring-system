@@ -16,6 +16,7 @@ const E = process.env;
 const DATA_DIR = path.resolve(__dirname, E.DATA_DIR || 'data');
 const PORT = Number(E.PORT || 8080);
 module.exports = {
+  ENV_FILE: envFile,
   PORT,
   HOST: E.HOST || '127.0.0.1',
   BASE_URL: String(E.BASE_URL || ('http://localhost:' + PORT)).replace(/\/+$/, ''),

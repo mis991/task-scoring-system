@@ -13,6 +13,9 @@
  *   a Note so they can be listed on the EM page instead of being skipped silently.
  */
 
+/** First planned day scored from the Induction app; the Hiring sheet's after-joining steps count up to the day before (26 Dec 2026). */
+const FMS_INDUCTION_FROM = '2026-12-26';
+
 /** Veena's and Tabassum's sheets have the same layout. */
 const FMS_D2C_STEPS = [
   ['Intimation to sales person', 'Q', 'R'],
@@ -45,7 +48,9 @@ const FMS_SOURCES = [
   { sys: 'hiring', name: 'Hiring & Induction', empId: 'ID-9', doer: 'Tasneem', id: '1TW8xxWnY-ncDC3LfF0IxOsqXq7zzm7J9R_THU6iL348', tab: 'FMS', firstRow: 10, createdCol: 'B',
     steps: fmsEvery_('V', 4, ['Identify Hiring Need', 'Draft JD', 'Post Job Advertisement', 'Shortlist', 'Initial HR Interview', 'Technical Interview',
       'Evaluate Feedback', 'Final Interview', 'Hiring Decision', 'Extend Job Offer', 'Candidate Accepts', 'Onboard New Employee', 'Whatsapp',
-      'Give Joining Letter', 'Orientation', 'Collect Documents', 'Training from Senior', 'Create Tally', 'Employee training']) },
+      'Give Joining Letter', 'Orientation', 'Collect Documents', 'Training from Senior', 'Create Tally', 'Employee training']),
+    // from this day the steps after joining are scored from the Induction app (FMS_APP_SOURCES 'ind'), not from this sheet: a joinee must not count twice
+    until: { date: FMS_INDUCTION_FROM, steps: ['Onboard New Employee', 'Whatsapp', 'Give Joining Letter', 'Orientation', 'Collect Documents', 'Training from Senior', 'Create Tally', 'Employee training'] } },
   { sys: 'firing', name: 'Firing FMS', empId: 'ID-9', doer: 'Tasneem', id: '1BsJj36WYkbAahZFjGFtQBwE9E-R8vFkqWu8JtD2X99c', tab: 'FMS', firstRow: 10, createdCol: 'B',
     steps: fmsEvery_('M', 4, ['Resignation & Acknowledgement', 'Exit Interview', 'Clearance & Handover', 'Final Settlement', 'Documentation & Records Update',
       'Exit Formalities Completion', 'Feedback to directors', 'Send Email to customers', 'Whatsapp']) },   // last = "Submit Resignation letter to MD", called Whatsapp in the scoring sheet
@@ -70,7 +75,44 @@ const FMS_SOURCES = [
     ] },
 ];
 
-const FMS_SYS_NAME = { d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS' };
+const FMS_SYS_NAME = { d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', scot: 'SCOT', crms: 'CRMS', pms: 'PMS (Lovable)', ind: 'Induction FMS', sysc: 'System Creation FMS' };
+
+/**
+ * FMS web apps (Lovable / Emergent) with a read-only export link (server/fms-apps.js reads them every 10 minutes and hands the
+ * rows over through fmsAppFeed_). One row = one step; the doer can be any employee, matched by name / email.
+ * alias = names the app uses that are not an employee's name (lower case). Cancelled rows are not scored.
+ * Connected 11 Dec 2026: SCOT ("Jennie" = Jennifer; "Sachin" = Sachin Vadak, confirmed by MIS).
+ */
+const FMS_APP_SOURCES = [
+  // Two apps on this same server, read by the FMS bridge (server/deploy/fms-bridge, 26 Dec 2026).
+  // Induction: the app names no person ("HR Department") → Tasneem, ZV joinees on her ZV record, Alco joinees on her ALCO record; RocketCorp is not read.
+  // from = steps planned before this day are not taken: the Hiring sheet scored them (its `until`).
+  { sys: 'ind', app: 'INDUCTION', name: 'Induction FMS', doer: 'Tasneem', empId: 'app', from: FMS_INDUCTION_FROM,
+    alias: { 'hr (zv office)': 'ID-9', 'hr (alco office)': 'ID-37' } },
+  // System Creation: every step belongs to the person the app shows (the assignee; Testing & UAT = the requester)
+  { sys: 'sysc', app: 'SYSFMS', name: 'System Creation FMS', doer: 'by name in the app', empId: 'app',
+    alias: { 'saransh gupta': 'ID-41', 'mehtab': 'ID-42' } },
+  // Only "Follow-up (Call)" is scored (audit 11 Dec 2026): "Enquiry Received" is ticked automatically a few ms after its planned time, and the six
+  // pipeline stages all get planned = the enquiry's creation time (no real deadline). Re-enable them once the app gives each stage its own deadline.
+  // ownScore (28 Dec 2026): SCOT's own Follow-up score replaces our WC / WOT score for every person and period it sends one for (fmsOwnScores_).
+  { sys: 'scot', app: 'SCOT', name: 'SCOT', doer: 'by name in the app', empId: 'app', ownScore: true,
+    alias: { jennie: 'ID-22', kashmira: 'ID-77', 'sachin vadak': 'ID-43' },
+    skipSteps: ['enquiry received', 'contact customer', 'quotation shared', 'price negotiation', 'follow-up done', 'order received', 'order confirmation'] },
+  // CRMS (connected 11 Dec 2026): order steps (Sales Order → Delivered). Names as the app spells them → the person's ZVSPL record
+  // (Sunil Prajapati has only an ALCO record). "UNASSIGNED" steps have no doer: not scored, not listed.
+  // skipSteps: the export marks these document steps "done" WITHOUT a done time (11 Dec 2026), so they cannot be scored yet —
+  // remove them from this list once the CRMS export sends actual_at for them.
+  // PMS (Lovable): the export's doer is the sales order owner (or blank), so each machine's Production + Packing steps go to the
+  // machine's operators as the PMS Scoring Report shows them (12 Dec 2026). Matched by exact Employees name.
+  { sys: 'pms', app: 'PMS', name: 'PMS (Lovable)', doer: 'machine operators', empId: 'app',
+    machineDoers: { 'dbl-1': ['Sanjay', 'Sonu', 'Sudhir'], 'slit-1': ['Sanjay', 'Sonu', 'Sudhir'], 'nctl-1': ['Prasanjeet'], 'wctl-1': ['Karimul', 'Rahul'] } },
+  { sys: 'crms', app: 'CRMS', name: 'CRMS', doer: 'by name in the app', empId: 'app', skip: ['unassigned'],
+    skipSteps: ['vehicle no shared', 'tc sent', 'qc photo sent', 'invoice sent', 'mtc sent', 'e-way bill sent', 'packing list sent'],
+    alias: { 'niraj tiwari': 'ID-96', 'taher kalawala': 'ID-84', 'swanil sinde': 'ID-85', 'tarique khan': 'ID-88', 'subhendu dey': 'ID-57',
+      'samarpan more': 'ID-80', 'chinmay patil': 'ID-82', 'avishkar': 'ID-20', 'sahadev sharma': 'ID-28', 'akash': 'ID-98', 'shubham gawade': 'ID-87',
+      'nitin ranaware': 'ID-95', 'vishal kadam': 'ID-93', 'sunil prajapati': 'ID-30', 'omkar': 'ID-86', 'nitin maurya': 'ID-90', 'abdur rehman': 'ID-34',
+      'sanket gaikwad': 'ID-89', 'santosh ghadge': 'ID-58' } },
+];
 
 /** Steps laid out every `gap` columns: planned in the first column, actual in the next. */
 function fmsEvery_(firstCol, gap, names) {
@@ -83,6 +125,96 @@ function fmsColName_(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s 
 
 /** One source = one doer in one sheet. */
 function fmsSrcKey_(src) { return src.sys + '|' + src.empId; }
+/** does a saved FmsSteps row come from this source? (app sources own every row of their system) */
+function fmsSrcOwns_(src, o) { return src.app ? String(o.Sys) === src.sys : String(o.Sys) + '|' + String(o.EmpID) === fmsSrcKey_(src); }
+function fmsAllSources_() { return FMS_SOURCES.concat(FMS_APP_SOURCES); }
+
+/** employee finder for app doers: alias, then email, then full / delegation / checklist name, then a first name only one active person has */
+function fmsDoerFinder_(src) {
+  const emps = getEmployees_(), lc = function (s) { return String(s || '').trim().toLowerCase(); };
+  const by = {}, first = {}, mail = {};
+  emps.forEach(function (e) {
+    [e.Name, e.DelegationName, e.ChecklistName].forEach(function (n) {
+      const k = lc(n); if (!k) return;
+      if (by[k] && by[k] !== e && isActive_(by[k]) && isActive_(e)) by[k] = 'two';   // two active people with this name: not guessed (add an alias)
+      else if (!by[k] || (by[k] !== 'two' && isActive_(e))) by[k] = e;
+    });
+    if (isActive_(e)) {
+      const f = lc(e.Name).split(/\s+/)[0]; if (f) (first[f] = first[f] || []).push(e);
+      if (isEmail_(e.Email)) (mail[lc(e.Email)] = mail[lc(e.Email)] || []).push(e);
+    }
+  });
+  return function (name, email) {
+    const n = lc(name);
+    if (src.alias && src.alias[n]) return src.alias[n];
+    if (email && mail[lc(email)] && mail[lc(email)].length === 1) return String(mail[lc(email)][0].EmpID);
+    if (by[n] && by[n] !== 'two') return String(by[n].EmpID);
+    if (first[n] && first[n].length === 1) return String(first[n][0].EmpID);
+    return '';
+  };
+}
+
+/** Scores an app works out itself: { 'scot|ID-77|2026-12-21' (week, its Monday) or 'scot|ID-77|2026-12' (month): −3 } */
+function fmsOwnScores_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('FMS_OWN_SCORES') || '{}') || {}; } catch (e) { return {}; }
+}
+
+/** The app's own scores of this read (null = the app does not send them). Throws on an unusable list: nothing half-read is ever scored. */
+function fmsReadOwnScores_(src) {
+  const feed = src.ownScore && typeof fmsAppFeed_ === 'function' ? fmsAppFeed_(src.app) : null;
+  if (!feed || feed.error) return null;
+  if (!feed.scores) {
+    if (Object.keys(fmsOwnScores_()).some(function (k) { return k.indexOf(src.sys + '|') === 0; })) throw new Error('the app stopped sending its own scores');
+    return null;
+  }
+  const find = fmsDoerFinder_(src), out = {};
+  const put = function (r, when, re) {
+    const id = r && r.doer ? find(r.doer, r.doer_email) : '';
+    if (!id) return;
+    if (r.score === null || r.score === undefined || r.score === '') return;   // not scored in that period → our own rule
+    const v = Number(r.score);
+    if (!re.test(when) || !isFinite(v) || v > 0) throw new Error('score of ' + r.doer + ' not readable: "' + when + '" / "' + r.score + '"');
+    if (when.length === 10 && isoWeekday_(when) !== 1) throw new Error('week ' + when + ' does not start on a Monday');
+    out[src.sys + '|' + id + '|' + when] = Math.max(-100, v);
+  };
+  feed.scores.forEach(function (r) { put(r, String((r && r.week_start) || '').slice(0, 10), /^\d{4}-\d{2}-\d{2}$/); });
+  (feed.monthly || []).forEach(function (r) { put(r, String((r && r.month) || '').slice(0, 7), /^\d{4}-\d{2}$/); });
+  return out;
+}
+
+/** All steps of one web-app source, as FmsSteps objects. Throws if the app could not be read. */
+function fmsReadApp_(src, now) {
+  const feed = typeof fmsAppFeed_ === 'function' ? fmsAppFeed_(src.app) : null;
+  if (!feed) throw new Error('app not linked yet (Settings → Emails → Connected FMS apps)');
+  if (feed.error) throw new Error(feed.error);
+  const find = fmsDoerFinder_(src), soon = now.getTime() + 3600000, out = [];
+  const asD = function (v) { if (!v) return null; const d = new Date(v); return isNaN(d.getTime()) ? 'bad' : d; };
+  (feed.rows || []).forEach(function (r, i) {
+    if (!r || String(r.status || '').toLowerCase() === 'cancelled') return;
+    if ((src.skipSteps || []).indexOf(String(r.step || '').trim().toLowerCase()) >= 0) return;
+    const p = asD(r.planned_at), a = asD(r.actual_at);
+    if (src.from && p instanceof Date && ymd_(p) < src.from) return;
+    const machine = String(r.step || '').trim().split(/\s+/)[0].toLowerCase();
+    const doers = src.machineDoers ? (src.machineDoers[machine] || []).slice()
+      : String(r.doer || '').split(/\s*[,&\/]\s*/).filter(String).filter(function (n) { return (src.skip || []).indexOf(n.toLowerCase()) < 0; });
+    if (r.doer && !doers.length && !src.machineDoers) return;   // e.g. CRMS "UNASSIGNED"
+    (doers.length ? doers : ['']).forEach(function (name, k) {
+      const empId = name ? find(name, doers.length === 1 && !src.machineDoers ? r.doer_email : '') : '';
+      const notes = [];
+      if (!name) notes.push(src.machineDoers ? 'machine "' + machine + '" has no operators set' : 'no doer in the app');
+      else if (!empId) notes.push('doer "' + name + '" is not in Employees');
+      if (p === 'bad' || !p) notes.push('planned date not readable: "' + String(r.planned_at || '').slice(0, 40) + '"');
+      if (a === 'bad') notes.push('done date not readable: "' + String(r.actual_at).slice(0, 40) + '"');
+      if (a instanceof Date && a.getTime() > soon) notes.push('done date is in the future');
+      out.push({
+        Key: src.sys + '|' + (r.id || ('row' + i)) + '|' + (k + 1), Sys: src.sys, EmpID: empId, Doer: name || '(none)', Ref: String(r.ref || r.id || ''),
+        StepNo: k + 1, Step: String(r.step || '').slice(0, 200), SheetPlanned: p instanceof Date ? p : '', Planned: p instanceof Date ? p : '',
+        Actual: a instanceof Date ? a : '', Note: notes.join('; '),
+      });
+    });
+  });
+  return out;
+}
 
 /* ------------------------------ dates ------------------------------ */
 
@@ -157,6 +289,7 @@ function fmsReadSource_(src, now, hol) {
     steps.forEach(function (st, k) {
       const p = fmsDate_(r[st.p]), a = fmsDate_(r[st.a]);
       if (p.blank && a.blank) return;   // step not reached yet
+      if (src.until && p.d && ymd_(p.d) >= src.until.date && src.until.steps.indexOf(st.name) >= 0) return;   // scored from the app that replaced it
       const notes = [];
       if (p.bad) notes.push('planned date not readable: "' + p.bad.slice(0, 40) + '"');
       if (a.bad) notes.push('done date not readable: "' + a.bad.slice(0, 40) + '"');
@@ -208,13 +341,23 @@ function fmsRefresh_(opts) {
   if (!opts.force && Date.now() - Number(props.getProperty('FMS_READ_TS') || 0) < 9 * 60000) return fmsStatus_();
   props.setProperty('FMS_READ_TS', String(Date.now()));
   const now = new Date(), status = fmsStatus_().sources, fresh = {}, hol = holidaySet_();   // a holiday added in the app moves D2C steps at the next read
-  const health = function () { return FMS_SOURCES.map(function (src) { const x = status[fmsSrcKey_(src)] || {}; return (x.ok ? 1 : 0) + (x.error || ''); }).join('|'); };
+  const health = function () { return fmsAllSources_().map(function (src) { const x = status[fmsSrcKey_(src)] || {}; return (x.ok ? 1 : 0) + (x.error || ''); }).join('|'); };
   const before = health();
-  FMS_SOURCES.forEach(function (src) {
+  fmsAllSources_().forEach(function (src) {
+    if (src.app && !(typeof fmsAppFeed_ === 'function' && fmsAppFeed_(src.app))) return;   // app not read yet (server just started / not connected): keep its last rows
     const k = fmsSrcKey_(src), st = status[k] || {};
     st.name = src.name; st.doer = src.doer; st.empId = src.empId;
     try {
-      fresh[k] = fmsReadSource_(src, now, hol);
+      const steps = src.app ? fmsReadApp_(src, now) : fmsReadSource_(src, now, hol);
+      const own = src.ownScore ? fmsReadOwnScores_(src) : null;
+      if (own) {
+        const cur = fmsOwnScores_(), next = {};
+        Object.keys(cur).forEach(function (x) { if (x.indexOf(src.sys + '|') !== 0) next[x] = cur[x]; });
+        Object.keys(own).sort().forEach(function (x) { next[x] = own[x]; });
+        if (JSON.stringify(next) !== JSON.stringify(cur)) { props.setProperty('FMS_OWN_SCORES', JSON.stringify(next)); props.setProperty('EM_DIRTY', '1'); }
+        st.ownScores = Object.keys(own).length;
+      }
+      fresh[k] = steps;
       st.ok = true; st.error = ''; st.at = stamp_(now);
       st.steps = fresh[k].length;
       st.flagged = fresh[k].filter(function (o) { return o.Note; }).length;
@@ -229,10 +372,10 @@ function fmsRefresh_(opts) {
   withLock_(function () {
     const old = readAll_(SHEET.FMS);
     const rows = [];
-    FMS_SOURCES.forEach(function (src) {
+    fmsAllSources_().forEach(function (src) {
       const k = fmsSrcKey_(src);
       if (fresh[k]) Array.prototype.push.apply(rows, fresh[k]);
-      else old.forEach(function (o) { if (o.Sys + '|' + o.EmpID === k) { delete o._row; rows.push(o); } });   // keep the last good copy
+      else old.forEach(function (o) { if (fmsSrcOwns_(src, o)) { delete o._row; rows.push(o); } });   // keep the last good copy
     });
     const hash = fmsHash_(rows);
     if (hash === props.getProperty('FMS_HASH')) return;

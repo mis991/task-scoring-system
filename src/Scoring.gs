@@ -3,7 +3,8 @@
  * --------------------------------------------------------------------
  *   per person, per period, per system (PC Checklist · D2C FMS · Hiring & Induction · Firing FMS · Sales / Purchase Rejection FMS · Delegation):
  *     Assigned   = planned inside the period on a working day: Office Monday–Saturday (nothing planned on a Sunday counts),
- *                  Factory (ZV / ALCO, off on Friday) Monday–Sunday — Last Week runs to Sunday for Factory
+ *                  Factory (ZV / ALCO, off on Friday) Monday–Sunday — Last Week runs to Sunday for Factory;
+ *                  nothing planned on its Friday counts, in every system (Checklist, FMS, Delegation — 29 Dec 2026)
  *                  Last Week: Monday 00:00 … before Sunday 00:00 · Last Month: 1st … last day
  *                  This Week / This Month: up to today — a task due today counts once it is done
  *     Completed  = of those, done before the period cut (Last Week: before Sunday 00:00)
@@ -108,8 +109,29 @@ const EM_ALIAS = { 'zrl sir': 'ID-46' };
  * EM Score counts them under the person's main ID, so both checklists make ONE checklist score (decided 5 Dec 2026).
  * The second ID gets no EM row of its own.
  */
-const EM_SAME_PERSON = { 'ID-36': 'ID-6', 'ID-37': 'ID-9', 'ID-38': 'ID-10', 'ID-39': 'ID-13', 'ID-40': 'ID-23' };
-function emPersonId_(id) { id = String(id); return EM_SAME_PERSON[id] || id; }
+const EM_SAME_PERSON = { 'ID-36': 'ID-6', 'ID-37': 'ID-9', 'ID-38': 'ID-10', 'ID-39': 'ID-13', 'ID-40': 'ID-23', 'ID-70': 'ID-69',   // ID-70 = Nausheen in ZV, ID-69 = Nausheen in ALCO (9 Dec 2026)
+  'ID-66': 'ID-25', 'ID-67': 'ID-26',   // Veena / Tabassum: Employees records of 8 Dec; their D2C FMS work + Old vs New history are under ID-25 / ID-26 (11 Dec 2026)
+  'ID-79': 'ID-43',                     // Sachin Vadak: duplicate record of 10 Dec
+  // HR's second record for people working in both companies (10 Dec 2026) — one person, one score
+  'ID-71': 'ID-68', 'ID-72': 'ID-31', 'ID-73': 'ID-20', 'ID-74': 'ID-33', 'ID-75': 'ID-49', 'ID-76': 'ID-28', 'ID-81': 'ID-80', 'ID-83': 'ID-82' };
+function emPersonId_(id) { id = String(id); return EM_SAME_PERSON[id] || id; }   // one human (task transfers, commitments, emails)
+// People with one Employees record per company (ZV + ALCO): each record gets its own EM row, under its own company and department,
+// plus the person's combined score (x.overall) — decided 11 Dec 2026. The other EM_SAME_PERSON entries are true duplicates: one row.
+const EM_SPLIT_CO = ['ID-36', 'ID-37', 'ID-38', 'ID-39', 'ID-40', 'ID-70', 'ID-71', 'ID-72', 'ID-73', 'ID-74', 'ID-75', 'ID-76', 'ID-81', 'ID-83'];
+function emRowId_(id, merged) { id = String(id); return !merged && EM_SPLIT_CO.indexOf(id) >= 0 ? id : emPersonId_(id); }
+/**
+ * People marked as left (Employees → inactive) have no EM row and are not in the average (29 Dec 2026); activated again = back, with all their history.
+ * One row per company: that record decides. Otherwise the person is gone only when every record they have is inactive.
+ * A row without an Employees record of its own (D2C: ID-25 / ID-26) is not judged here.
+ */
+function emLeft_(id, byId, merged) {
+  const off = function (e) { return e.Active !== undefined && e.Active !== '' && !isActive_(e); };
+  const own = byId[id];
+  if (!own || !off(own)) return false;
+  if (!merged && EM_SPLIT_CO.indexOf(String(id)) >= 0) return true;
+  return !personIds_(id).some(function (x) { return byId[x] && !off(byId[x]) && (merged || EM_SPLIT_CO.indexOf(x) < 0); });
+}
+function emSkipRow_(id, merged) { id = String(id); return !!EM_SAME_PERSON[id] && (merged || EM_SPLIT_CO.indexOf(id) < 0); }
 
 const emKey_ = function (s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); };
 
@@ -185,16 +207,16 @@ function emStats_(n) {
 }
 
 /** FMS systems (80%) and every system's name. */
-const EM_FMS_ONLY = ['d2c', 'hiring', 'firing', 'srej', 'prej'];   // the FMS sheets (Fms.gs); Sales / Purchase Rejection added 7 Dec 2026
+const EM_FMS_ONLY = ['d2c', 'hiring', 'firing', 'srej', 'prej', 'scot', 'crms', 'pms', 'ind', 'sysc'];   // + Induction app, System Creation FMS 26 Dec 2026   // + PMS (Lovable) 12 Dec 2026   // + SCOT app 11 Dec 2026;   // the FMS sheets (Fms.gs); Sales / Purchase Rejection added 7 Dec 2026
 const EM_FMS_SYS = ['cl'].concat(EM_FMS_ONLY);
 const EM_SYS = EM_FMS_SYS.concat(['del']);
-const EM_SYS_NAME = { cl: 'PC Checklist', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', del: 'Delegation' };
+const EM_SYS_NAME = { cl: 'PC Checklist', d2c: 'D2C FMS', hiring: 'Hiring & Induction', firing: 'Firing FMS', srej: 'Sales Rejection FMS', prej: 'Purchase Rejection FMS', scot: 'SCOT', crms: 'CRMS', pms: 'PMS (Lovable)', ind: 'Induction FMS', sysc: 'System Creation FMS', del: 'Delegation' };
 
 /** Locations scored on Delegation only. */
 function emNoFms_(loc) { return loc === 'Delegation'; }   // AI Automation is scored like Office (decided 5 Dec 2026)
 
 /** One system's score, NOT rounded (the average and the final are rounded once, at the end): (WC + WOT) ÷ 2, N/A on-time = 0. */
-function emSysScore_(st) { return st.assigned ? (st.wc + (st.wot === 'N/A' ? 0 : st.wot)) / 2 : 'N/A'; }
+function emSysScore_(st) { return emNum_(st.own) ? st.own : st.assigned ? (st.wc + (st.wot === 'N/A' ? 0 : st.wot)) / 2 : 'N/A'; }
 
 /**
  * FMS (80%) = average of the person's FMS system scores, over the systems with tasks in the period; none → N/A.
@@ -397,10 +419,10 @@ function emCompare_(old, opts) {
   (data.cl || []).forEach(function (c) {
     if (c.DeletedReason !== CL_STOPPED_REASON) return;
     const due = String(c.DueDay || (c.Planned instanceof Date ? ymd_(c.Planned) : ''));
-    if (due >= P.from && due <= P.to) stoppedIn[emPersonId_(c.EmpID)] = true;
+    if (due >= P.from && due <= P.to) stoppedIn[emRowId_(c.EmpID)] = true;
   });
   const hasAlco = {};   // main IDs that also have an ALCO checklist ID (EM_SAME_PERSON)
-  Object.keys(EM_SAME_PERSON).forEach(function (k) { hasAlco[EM_SAME_PERSON[k]] = true; });
+  ['ID-36', 'ID-37', 'ID-38', 'ID-39', 'ID-40', 'ID-70'].forEach(function (k) { if (emSkipRow_(k)) hasAlco[EM_SAME_PERSON[k]] = true; });   // pairs the OLD dashboard showed as two rows — only if merged here
   const out = [], seen = {};
   const pair = function (x, k) { return (x.systems || []).indexOf(k) < 0 ? ['', ''] : [x.sys[k].wc, x.sys[k].wc === 'N/A' ? 'N/A' : x.sys[k].wot]; };
   r.rows.forEach(function (x) {
@@ -456,7 +478,7 @@ function emCompare_(old, opts) {
   Object.keys(old.rows).forEach(function (id) {
     if (seen[id]) return;
     const o = old.rows[id];
-    out.push({ empId: id, name: o.name, location: o.location, status: emNum_(o.final) ? 'explained' : 'same', reasons: emNum_(o.final) ? [EM_SAME_PERSON[id] ? 'merged' : 'oldOnly'] : [], unexplained: [], oldFinal: o.final, newFinal: '', fields: [] });
+    out.push({ empId: id, name: o.name, location: o.location, status: emNum_(o.final) ? 'explained' : 'same', reasons: emNum_(o.final) ? [emSkipRow_(id) ? 'merged' : 'oldOnly'] : [], unexplained: [], oldFinal: o.final, newFinal: '', fields: [] });
   });
   const count = function (st) { return out.filter(function (y) { return y.status === st; }).length; };
   return { period: P, oldAt: old.at, oldFrom: old.from, stale: old.stale || [], rows: out, reasonLabels: EM_REASONS,
@@ -491,7 +513,7 @@ function api_emCompare(token, refresh) {
 
 /** Everything the score needs, read ONCE (the sheet write computes every period from the same read). */
 function emData_() {
-  return { cl: readAll_(SHEET.CL), del: readAll_(SHEET.DEL), fms: readAll_(SHEET.FMS), adj: emAdjustments_(), emps: getEmployees_() };
+  return { cl: readAll_(SHEET.CL), del: readAll_(SHEET.DEL), fms: readAll_(SHEET.FMS), adj: emAdjustments_(), emps: getEmployees_(), own: fmsOwnScores_() };
 }
 
 /**
@@ -511,21 +533,36 @@ function emCompute_(key, opts) {
     if (!tally[id]) { tally[id] = { items: [], clCo: { zv: { a: 0, c: 0, t: 0 }, alco: { a: 0, c: 0, t: 0 } } }; EM_SYS.forEach(function (k) { tally[id][k] = { a: 0, c: 0, t: 0 }; }); }
     return tally[id];
   };
-  const empLoc = {};   // original EmpID → Location: an ALCO checklist row belongs to an "Alco - …" employee ID (shown apart in the popup only)
+  const merged = !!opts.merged;   // true = one row per person (both companies together): the combined score
+  const empLoc = {};   // original EmpID → Location
   (data.emps || []).forEach(function (e) { empLoc[String(e.EmpID)] = String(e.Location || ''); });
-  const take = function (sys, empId, due, plannedAt, doneAt, task, ref, shifted) {
+  // person with a record in each company → { zv: EmpID, alco: EmpID }: a checklist task goes to the record of its company
+  const coRec = {};
+  if (!merged) (data.emps || []).forEach(function (e) {
+    const id = String(e.EmpID);
+    if (EM_SPLIT_CO.indexOf(id) < 0 || !isActive_(e)) return;
+    const main = emPersonId_(id), r = coRec[main] = coRec[main] || {};
+    r[/^alco/i.test(empLoc[id] || '') ? 'alco' : 'zv'] = id;
+    r[/^alco/i.test(empLoc[main] || '') ? 'alco' : 'zv'] = r[/^alco/i.test(empLoc[main] || '') ? 'alco' : 'zv'] || main;
+  });
+  const alcoSch = {};
+  data.cl.forEach(function (c) { if (c.ScheduleID && /^A[OF]-/.test(String(c['Task ID']))) alcoSch[c.ScheduleID] = true; });   // same rule as the Checklist page
+  const clAlco = function (c) { return /^A[OF]-/.test(String(c['Task ID'])) || /^ALCO-/.test(String(c.ScheduleID || '')) || !!(c.ScheduleID && alcoSch[c.ScheduleID]); };
+  const take = function (sys, empId, due, plannedAt, doneAt, task, ref, shifted, alco) {
     // Weekly off: Office (ZV / ALCO) Sunday — nothing planned on a Sunday counts. Factory (ZV / ALCO) works Sunday (off Friday):
-    // its Sunday tasks count, and Last Week runs Monday–Sunday for it.
-    const factory = /factory/i.test(empLoc[String(empId)] || '');
+    // its Sunday tasks count, its Friday ones do not, and Last Week runs Monday–Sunday for it.
+    let rowId = emRowId_(empId, merged);
+    if (sys === 'cl' && coRec[emPersonId_(empId)]) rowId = coRec[emPersonId_(empId)][alco ? 'alco' : 'zv'] || rowId;   // ZV task → ZV record, ALCO task → ALCO record
+    const factory = /factory/i.test(empLoc[rowId] || empLoc[String(empId)] || '');
     const cut = factory && P.cutFactory ? P.cutFactory : P.cut;
     if (!due || due < P.from || due >= cut) return;
-    if (!factory && isoWeekday_(due) === 7) return;
+    if (isoWeekday_(due) === (factory ? 5 : 7)) return;
     const doneYmd = doneAt ? ymd_(doneAt) : '';
     const isDone = !!doneYmd && doneYmd < cut;
     if (due >= today && !isDone) return;           // due today / later and not done yet → not counted yet
-    const x = T(emPersonId_(empId));
+    const x = T(rowId);
     const n = x[sys]; n.a++;
-    const co = sys === 'cl' ? (/^alco/i.test(empLoc[String(empId)] || '') ? 'alco' : 'zv') : '';
+    const co = sys === 'cl' ? (alco ? 'alco' : 'zv') : '';
     const m = co ? x.clCo[co] : { a: 0, c: 0, t: 0 }; m.a++;
     let st = shifted ? 'Week shifted' : 'Pending';
     if (isDone) {
@@ -541,7 +578,7 @@ function emCompute_(key, opts) {
     if (['Pending', 'Completed', 'Not Done'].indexOf(String(c.Status)) < 0) return;
     const due = String(c.DueDay || ymd_(c.Planned));
     const planned = asDate(c.Planned) || (due ? parseYmd_(due, APP.CHECKLIST_DUE_TIME) : null);
-    take('cl', c.EmpID, due, planned, c.Status === 'Completed' ? asDate(c.Actual) : null, c.Task, c['Task ID']);
+    take('cl', c.EmpID, due, planned, c.Status === 'Completed' ? asDate(c.Actual) : null, c.Task, c['Task ID'], false, clAlco(c));
   });
   data.del.forEach(function (t) {
     const s = String(t.Status), due = asDate(t.PlannedDate) ? ymd_(t.PlannedDate) : '';
@@ -558,7 +595,7 @@ function emCompute_(key, opts) {
   });
   (data.fms || []).forEach(function (f) {   // D2C / Hiring / Firing steps (FmsSteps); a step whose planned date could not be read is listed by Fms.gs, not scored
     const sys = String(f.Sys), planned = asDate(f.Planned);
-    if (!planned || EM_FMS_ONLY.indexOf(sys) < 0) return;
+    if (!planned || !f.EmpID || EM_FMS_ONLY.indexOf(sys) < 0) return;   // app step whose doer is not in Employees: listed, not scored
     take(sys, f.EmpID, ymd_(planned), planned, asDate(f.Actual), f.Step, f.Ref);
   });
 
@@ -567,13 +604,14 @@ function emCompute_(key, opts) {
   const adjTo = P.key === 'last' ? addDays_(P.from, 6) : P.to;   // Last Week is scored Mon–Sat, but a correction dated on its Sunday still belongs to it
   data.adj.forEach(function (a) {
     if (a.date < P.from || a.date > adjTo) return;
-    (adjBy[emPersonId_(a.empId)] = adjBy[emPersonId_(a.empId)] || []).push(a);
+    (adjBy[emRowId_(a.empId, merged)] = adjBy[emRowId_(a.empId, merged)] || []).push(a);
   });
 
   const emps = data.emps, byId = {};
   emps.forEach(function (e) { byId[String(e.EmpID)] = e; });
   const fmsDoer = {};   // empId → FMS systems this person is the doer of (FMS_SOURCES)
   FMS_SOURCES.forEach(function (f) { (fmsDoer[f.empId] = fmsDoer[f.empId] || {})[f.sys] = true; });
+  (data.fms || []).forEach(function (f) { if (f.EmpID && FMS_APP_SOURCES.some(function (a) { return a.sys === String(f.Sys); })) (fmsDoer[f.EmpID] = fmsDoer[f.EmpID] || {})[String(f.Sys)] = true; });   // app doers
   const rows = [], seen = {};
   const make = function (id, name, loc, inMaster) {
     const x = tally[id] || T(id);
@@ -586,6 +624,12 @@ function emCompute_(key, opts) {
       const s = n[a.sys]; if (s) { s.a += a.dA; s.c += a.dC; s.t += a.dT; }
     });
     EM_SYS.forEach(function (k) { st[k] = emStats_(n[k]); });
+    // a score the app works out itself (SCOT, 28 Dec 2026) replaces ours; WC and WOT both show it, so every (WC + WOT) ÷ 2 gives that score. Counts stay ours.
+    const ownKey = P.key === 'month' || P.key === 'lastMonth' ? P.from.slice(0, 7) : P.from;
+    EM_FMS_ONLY.forEach(function (k) {
+      const v = (data.own || {})[k + '|' + id + '|' + ownKey];
+      if (emNum_(v)) { st[k].own = v; st[k].wc = st[k].wot = st[k].score = v; }
+    });
     st.cl.src = 'app';
     const fmsSys = noFms ? [] : EM_FMS_SYS.filter(function (k) { return st[k].assigned > 0; });
     const fmsRaw = emFmsAvg_(loc, st);
@@ -619,18 +663,35 @@ function emCompute_(key, opts) {
   };
   const renamed = opts.renamed || emNameEdited_();   // names corrected in the app replace the Master doer name
   EM_MASTER.forEach(function (m) {
-    if (removedEmployee_(m[0]) || EM_SAME_PERSON[m[0]]) return;
+    if (removedEmployee_(m[0]) || emSkipRow_(m[0], merged) || emLeft_(m[0], byId, merged)) return;
     seen[m[0]] = 1;
     const e = byId[m[0]];
     rows.push(make(m[0], renamed[m[0]] && e && e.Name ? e.Name : m[1], (e && e.Location) || m[2], true));
   });
   emps.forEach(function (e) {
     const id = String(e.EmpID);
-    if (removedEmployee_(id) || seen[id] || EM_SAME_PERSON[id]) return;
+    if (removedEmployee_(id) || seen[id] || emSkipRow_(id, merged) || emLeft_(id, byId, merged)) return;
     seen[id] = 1;
     rows.push(make(id, e.Name, e.Location || 'Office', false));
   });
   rows.forEach(applyEmScoreExclusions_);
+  if (!merged) {   // one row per company: add the person's combined score (both companies together) to each of the rows
+    const pairs = {};
+    rows.forEach(function (x) { const p = emPersonId_(x.empId); if (coRec[p]) (pairs[p] = pairs[p] || []).push(x); });
+    const both = Object.keys(pairs).filter(function (p) { return pairs[p].length > 1; });
+    if (both.length) {
+      const all = emCompute_(key, { today: today, data: data, renamed: opts.renamed, merged: true });
+      both.forEach(function (p) {
+        const m = all.rows.filter(function (y) { return y.empId === p; })[0];
+        if (!m) return;
+        const ov = { final: m.final, fms: m.fms, clScore: m.clScore, fmsScore: m.fmsScore, delAvg: m.delAvg, assigned: m.assigned, completed: m.completed, onTime: m.onTime, delayed: m.delayed, pending: m.pending, icon: m.icon };
+        pairs[p].forEach(function (x) {
+          x.overall = ov;
+          x.alsoIn = pairs[p].filter(function (y) { return y !== x; }).map(function (y) { return { empId: y.empId, location: y.location, final: y.final }; });
+        });
+      });
+    }
+  }
   // summary row like the original: Master doer people only
   const ms = rows.filter(function (r) { return r.inMaster; });
   const tot = function (f) { return ms.reduce(function (s, r) { return s + (emNum_(r[f]) ? r[f] : 0); }, 0); };
@@ -800,8 +861,9 @@ function api_emWriteSheets(token) {
 const EM_HEAD = ['EmpID', 'Name', 'Location', 'Final Score', 'Checklist + FMS (80%)', 'Delegation (20%)', 'Number of Tasks Assigned', 'Number of Tasks Completed', 'Status',
   'Checklist WC', 'Checklist WOT', 'D2C WC', 'D2C WOT', 'Hiring WC', 'Hiring WOT', 'Firing WC', 'Firing WOT', 'Delegation WC', 'Delegation WOT',
   'Checklist Score', 'FMS Score', 'On Time', 'Delayed', 'Pending',
-  'Sales Rejection WC', 'Sales Rejection WOT', 'Purchase Rejection WC', 'Purchase Rejection WOT'];   // columns 1–19 keep their place; 20–24 added 4 Dec 2026, 25–28 on 7 Dec 2026
-const EM_HEAD_SCORE = [3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 24, 25, 26, 27];
+  'Sales Rejection WC', 'Sales Rejection WOT', 'Purchase Rejection WC', 'Purchase Rejection WOT', 'SCOT WC', 'SCOT WOT', 'CRMS WC', 'CRMS WOT', 'PMS WC', 'PMS WOT',
+  'Induction WC', 'Induction WOT', 'System Creation WC', 'System Creation WOT'];   // 35–38 on 26 Dec 2026, 29–32 on 11 Dec 2026, 33–34 on 12 Dec 2026;   // columns 1–19 keep their place; 20–24 added 4 Dec 2026, 25–28 on 7 Dec 2026
+const EM_HEAD_SCORE = [3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37];
 const EM_HEAD_SYS = ['cl', 'd2c', 'hiring', 'firing', 'del'];   // systems in columns 10–19 (in this order); later systems are appended at the end   // 0-based columns holding scores (red when negative)
 
 /** Never write into the original EM Scoring Dashboard (it is read only). */
@@ -994,11 +1056,11 @@ function emWriteAbout_(ss) {
     ['ZV Steels — EM Score (live)'],
     ['Written automatically by ZV Task Hub. Changes made here are overwritten — correct data in the app.'],
     [''],
-    ['HOW EACH SYSTEM IS SCORED  (systems: PC Checklist, D2C FMS, Hiring & Induction, Firing FMS, Sales Rejection FMS, Purchase Rejection FMS, Delegation)'],
+    ['HOW EACH SYSTEM IS SCORED  (systems: PC Checklist, D2C FMS, Hiring & Induction, Firing FMS, Sales Rejection FMS, Purchase Rejection FMS, SCOT, CRMS, PMS, Induction FMS, System Creation FMS, Delegation)'],
     ['Work Completion = ROUND(tasks completed ÷ tasks planned × 100 − 100, 2)'],
     ['Work Done On Time = ROUND(tasks done at / before the planned date AND time ÷ tasks completed × 100 − 100, 2)  (N/A when nothing was done)'],
     ['System score = (Work Completion + Work Done On Time) ÷ 2   (an N/A on-time counts as 0, so nothing done = −50)'],
-    ['Checklist score = the PC Checklist score · FMS score = AVERAGE of the person’s D2C / Hiring / Firing / Sales Rejection / Purchase Rejection scores (the ones with steps in that period)'],
+    ['Checklist score = the PC Checklist score · FMS score = AVERAGE of the person’s D2C / Hiring / Firing / Sales Rejection / Purchase Rejection / SCOT / CRMS / PMS / Induction / System Creation scores (the ones with steps in that period)'],
     ['Delegation (20%) = the Delegation system score'],
     ['Delegation: a week-shifted task (REVISE) counts as assigned and NOT done in the week it was due; the new date is scored again. Tasks of the old Delegation app marked done count as done on time on their planned date (the old app kept no completion day).'],
     ['Final Score = Checklist 40% + FMS 40% + Delegation 20%  ·  Checklist + Delegation or FMS + Delegation → 80% / 20%  ·  Checklist + FMS → 50% / 50%  ·  only one part → that one  ·  location Delegation → Delegation only'],
@@ -1016,7 +1078,7 @@ function emWriteAbout_(ss) {
     [''],
     ['WHERE THE NUMBERS COME FROM'],
     ['PC Checklist (Office, Factory, ALCO Office, ALCO Factory) + Delegation: this app (every task, every minute).'],
-    ['D2C FMS (Veena, Tabassum, Sarika), Hiring & Induction, Firing FMS (Tasneem), Sales / Purchase Rejection FMS (Avishkar): every step of their FMS Google Sheets, read (never changed) every 10 minutes.'],
+    ['D2C FMS (Veena, Tabassum, Sarika), Hiring & Induction, Firing FMS (Tasneem), Sales / Purchase Rejection FMS (Avishkar): every step of their FMS Google Sheets, read (never changed) every 10 minutes. SCOT: the follow-up calls of the SCOT app (Jennie, Kashmira, the salespeople), read every 10 minutes; for a person whose own Follow-up score SCOT sends, that score is used as it is. CRMS: every order step of the CRMS app, by the person named on the step, read every 10 minutes. Induction FMS (Tasneem) and System Creation FMS (the assigned person; Testing & UAT = the requester): every step of the two apps, read every 10 minutes.'],
     ['Manual corrections are listed in "EM Corrections" with the reason; the EmpID cell of a corrected person is purple.'],
     [''],
     ['Tabs: EM Score (Last Week) · EM Score (This Week) · EM Score (This Month) · EM Score (Last Month) · EM Score Detail · EM Corrections'],
@@ -1052,6 +1114,11 @@ function api_emCommits(token) {
 /** f = {empId, week (a Monday, this week or later), target (−100 … 0), note} · target '' = remove the commitment */
 function api_emCommit(token, f) {
   requireAdmin_(token);
+  return emSaveCommit_(f, 'App');
+}
+
+/** saves (or with target '' removes) one commitment · by = who set it ('App' = HR / Director, 'Employee (name)' = the person) */
+function emSaveCommit_(f, by) {
   f = f || {};
   return withLock_(function () {
     const emp = getEmployee_(String(f.empId || ''));
@@ -1066,10 +1133,286 @@ function api_emCommit(token, f) {
     }
     const target = Number(f.target);
     if (!isFinite(target) || target < -100 || target > 0) throw new Error('The committed score must be between −100 and 0 (0 = best).');
-    const rec = { EmpID: String(emp.EmpID), Name: emp.Name, Week: week, Target: emRound_(target), Note: String(f.note || '').trim().slice(0, 300), UpdatedAt: new Date() };
+    const rec = { EmpID: String(emp.EmpID), Name: emp.Name, Week: week, Target: emRound_(target), Note: String(f.note || '').trim().slice(0, 300), UpdatedAt: new Date(), CreatedBy: by || 'App' };   // CreatedBy = who set it last
     if (old) updateObj_(SHEET.COMMIT, old._row, rec);
-    else { rec.CreatedAt = new Date(); rec.CreatedBy = 'App'; appendRows_(SHEET.COMMIT, [rec]); }
-    log_('App', 'EM_COMMIT', String(emp.EmpID), week + ' → ' + rec.Target + (rec.Note ? ' · ' + rec.Note : ''));
+    else { rec.CreatedAt = new Date(); appendRows_(SHEET.COMMIT, [rec]); }
+    log_(by || 'App', 'EM_COMMIT', String(emp.EmpID), week + ' → ' + rec.Target + (rec.Note ? ' · ' + rec.Note : ''));
     return emCommitToClient_(Object.assign({}, old || {}, rec));
   });
+}
+
+
+/**
+ * An employee leaves (Employees → Remove, or EM dashboard → Delete):
+ *   1. ALL their open work (pending Delegation, pending checklist, recurring checklist tasks) goes to f.toId — required
+ *      whenever something is open, so no task is ever left behind or lost;
+ *   2. mode 'remove' = set inactive (can be activated again) · mode 'delete' = removed for good from the EM Score,
+ *      Employees and every list (decided 9 Dec 2026). Completed tasks always stay as history.
+ */
+function api_employeeLeaving(token, f) {
+  requireAdmin_(token);
+  f = f || {};
+  const id = String(f.empId || '').trim(), mode = f.mode === 'delete' ? 'delete' : 'remove';
+  const reason = String(f.reason || '').trim();
+  if (!id) throw new Error('Choose a person.');
+  if (mode === 'delete' && reason.length < 3) throw new Error('Please write a reason.');
+  return withLock_(function () {
+    if (deletedEmpIds_().indexOf(id) >= 0) throw new Error('This person is already deleted.');
+    const e = getEmployee_(id);
+    if (!e && mode === 'remove') throw new Error('Employee not found.');
+    const name = e ? e.Name : id;
+    let moved = null;
+    const open = openWork_(id);
+    if (openWorkCount_(open)) {
+      if (!f.toId) throw new Error(name + ' still has ' + open.del + ' pending Delegation task(s), ' + open.cl + ' pending checklist item(s) and ' + open.sch + ' recurring checklist task(s). Choose who takes them over.');
+      moved = transferWork_(id, f.toId, (mode === 'delete' ? 'deleted' : 'left') + (reason ? ': ' + reason : ''));
+    }
+    personIds_(id).forEach(function (x) {   // the second ID of the same person goes too
+      const r = getEmployee_(x);
+      if (r && isActive_(r)) updateObj_(SHEET.EMP, r._row, { Active: false, UpdatedAt: new Date() });
+    });
+    const props = PropertiesService.getScriptProperties();
+    if (mode === 'delete') props.setProperty('DELETED_EMP_IDS', deletedEmpIds_().concat(personIds_(id).filter(function (x) { return deletedEmpIds_().indexOf(x) < 0; })).join(','));
+    props.setProperty('EM_DIRTY', '1');
+    log_('App', mode === 'delete' ? 'EMP_DELETE' : 'EMP_LEFT', id, name + (moved ? ' · tasks → ' + moved.to : '') + (reason ? ' · ' + reason.slice(0, 300) : ''));
+    return { empId: id, name: name, mode: mode, moved: moved };
+  });
+}
+
+/** Older name of the EM dashboard delete (no transfer: refused while work is open). */
+function api_emDeleteEmployee(token, empId, reason, toId) {
+  return api_employeeLeaving(token, { empId: empId, reason: reason, toId: toId, mode: 'delete' });
+}
+
+/* =========================================================================
+ * SCORE EMAIL — EM Score → a person → "Send Score Email": one fixed template, the period that is open on
+ * screen (Last Week / This Week / This Month / Last Month). Every send (and failure) is logged in ScoreEmails.
+ * P = period, x = that person's row exactly as the EM Score shows it (computed by the server, never by the browser).
+ * ========================================================================= */
+const EM_MAIL_COLOR = function (v) { return !emNum_(v) ? '#757575' : v >= -10 ? '#2E7D32' : v >= -25 ? '#F9A825' : v >= -50 ? '#EF6C00' : '#C62828'; };
+function emMailFmt_(v) { return emNum_(v) ? (Math.round(v * 100) / 100).toFixed(2) : 'N/A'; }
+
+function emScoreEmail_(P, x, emp) {
+  const F = 'font-family:Roboto,Segoe UI,Helvetica,Arial,sans-serif;', org = APP.COMPANY, brand = '#5E35B1';
+  const range = fmtShortY_(P.from) + ' – ' + fmtShortY_(P.to);
+  const running = P.key === 'week' || P.key === 'month';
+  const subject = 'Your EM Score — ' + P.title + ' (' + range + '): ' + emMailFmt_(x.final);
+  const chip = function (v, big) {
+    return '<span style="' + F + 'display:inline-block;padding:' + (big ? '8px 18px' : '2px 9px') + ';border-radius:' + (big ? '8px' : '10px') + ';background:' + EM_MAIL_COLOR(v) +
+      ';color:#fff;font-size:' + (big ? '26px' : '12.5px') + ';font-weight:700;white-space:nowrap">' + emMailFmt_(v) + '</span>';
+  };
+  const td = 'style="' + F + 'padding:8px 10px;border-bottom:1px solid #EEEEEE;font-size:13px;color:#212121"';
+  const tdn = 'style="' + F + 'padding:8px 10px;border-bottom:1px solid #EEEEEE;font-size:13px;color:#212121;text-align:center"';
+  const th = function (t, c) { return '<th style="' + F + 'padding:8px 10px;background:#EDE7F6;color:#4527A0;font-size:12px;text-align:' + (c ? 'center' : 'left') + '">' + t + '</th>'; };
+  const sysRows = (x.systems || []).map(function (k) {
+    const s = x.sys[k] || {}, sc = k === 'cl' ? x.clScore : emNum_(emSysScore_(s)) ? emRound_(emSysScore_(s)) : 'N/A';
+    return '<tr><td ' + td + '><b>' + escHtml_(k === 'cl' ? 'Checklist' : EM_SYS_NAME[k] || k) + '</b>' + (k === 'del' ? ' <span style="color:#757575">(20%)</span>' : '') + '</td><td ' + tdn + '>' + (s.assigned || 0) + '</td><td ' + tdn + '>' + (s.completed || 0) +
+      '</td><td ' + tdn + '>' + (s.onTime || 0) + '</td><td ' + tdn + '>' + chip(sc) + '</td></tr>';
+  }).join('');
+  const sysLabel = function (i) { return i.sys === 'cl' ? (i.co === 'alco' ? 'ALCO Checklist' : 'ZV Checklist') : EM_SYS_NAME[i.sys] || i.sys; };
+  const bad = (x.items || []).filter(function (i) { return i.status !== 'On time'; }).sort(function (a, b) { return String(a.due).localeCompare(String(b.due)); });
+  const shown = bad.slice(0, 40);
+  const badRows = shown.map(function (i) {
+    const late = i.status !== 'Pending' && i.status !== 'Week shifted';
+    return '<tr><td ' + td + '>' + escHtml_(sysLabel(i)) + '</td><td ' + td + '>' + escHtml_(truncate_(String(i.task || ''), 140)) + '</td><td ' + td + ' nowrap>' + fmtShortY_(i.due) + '</td><td ' + td + ' nowrap>' +
+      (i.done ? fmtShortY_(i.done) : '—') + '</td><td ' + td + ' nowrap><span style="color:' + (late ? '#EF6C00' : '#C62828') + ';font-weight:600">' + escHtml_(i.status === 'Pending' ? 'Not done' : i.status) + '</span></td></tr>';
+  }).join('');
+  const total = (x.items || []).length, onTime = total - bad.length;
+  const link = empLink_(emp.EmpID);
+  const intro = 'We hope you are doing well. Please find below your EM Score for <b>' + escHtml_(P.title) + '</b> (' + range + ').' +
+    (running ? ' This period is still running, so the score can change until it ends.' : '');
+  const html = '<!doctype html><html><body style="margin:0;padding:0;background:#ECEFF1">' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ECEFF1;padding:24px 10px"><tr><td align="center">' +
+    '<table role="presentation" width="640" cellspacing="0" cellpadding="0" style="max-width:640px;width:100%;background:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.12)">' +
+    emailHeader_(brand, 'EM Score · ' + P.title) +
+    '<tr><td style="padding:26px 28px 4px;' + F + 'font-size:16px;color:#212121">Dear <b>' + escHtml_(x.name) + '</b>,</td></tr>' +
+    '<tr><td style="padding:6px 28px 14px;' + F + 'font-size:14px;line-height:1.7;color:#424242">' + intro + '</td></tr>' +
+    '<tr><td style="padding:0 28px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #E0E0E0;border-left:4px solid ' + EM_MAIL_COLOR(x.final) + ';border-radius:6px"><tr>' +
+    '<td style="padding:16px 18px;' + F + '"><div style="font-size:11px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:#757575">Final score · ' + escHtml_(P.title) + '</div>' +
+    '<div style="margin-top:8px">' + chip(x.final, true) + '</div>' +
+    (x.overall ? '<div style="font-size:12.5px;color:#616161;margin-top:8px">Both companies together: <b>' + emMailFmt_(x.overall.final) + '</b></div>' : '') + '</td>' +
+    '<td style="padding:16px 18px;' + F + 'font-size:13px;color:#424242;text-align:right;vertical-align:middle">' + total + ' task' + (total === 1 ? '' : 's') + ' due<br><b style="color:#2E7D32">' + onTime + '</b> on time<br><b style="color:#C62828">' + bad.length + '</b> late or not done</td>' +
+    '</tr></table></td></tr>' +
+    '<tr><td style="padding:12px 28px 0;' + F + 'font-size:12px;color:#757575">The best score is 0.00 — every late or pending task lowers it (down to −100).</td></tr>' +
+    (sysRows ? '<tr><td style="padding:18px 28px 0"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #EEEEEE;border-radius:6px;border-collapse:separate">' +
+      '<tr>' + th('System') + th('Due', 1) + th('Done', 1) + th('On time', 1) + th('Score', 1) + '</tr>' + sysRows + '</table></td></tr>' : '') +
+    (bad.length ? '<tr><td style="padding:22px 28px 6px;' + F + 'font-size:14px;font-weight:700;color:#212121">Late or not done — ' + bad.length + '</td></tr>' +
+      '<tr><td style="padding:0 28px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #EEEEEE;border-radius:6px;border-collapse:separate">' +
+      '<tr>' + th('System') + th('Task') + th('Due') + th('Done') + th('Result') + '</tr>' + badRows + '</table>' +
+      (bad.length > shown.length ? '<div style="' + F + 'font-size:12px;color:#757575;padding-top:6px">… and ' + (bad.length - shown.length) + ' more.</div>' : '') + '</td></tr>'
+      : '<tr><td style="padding:20px 28px 0;' + F + 'font-size:14px;color:#2E7D32;font-weight:600">' + (total ? 'Everything was done on time — well done!' : 'No task was due in this period.') + '</td></tr>') +
+    (link ? '<tr><td align="center" style="padding:26px 28px 4px"><a href="' + link + '" style="display:inline-block;background:' + brand + ';color:#ffffff;text-decoration:none;' + F + 'font-size:14px;font-weight:600;letter-spacing:.3px;padding:12px 26px;border-radius:6px">Open my tasks &amp; score</a></td></tr>' : '') +
+    '<tr><td style="padding:24px 28px 4px;' + F + 'font-size:14px;line-height:1.6;color:#424242">If anything here looks wrong, simply reply to this email and we will check it.<br><br>Warm regards,<br><b>PC Team</b><br><span style="color:#757575">' + escHtml_(org) + '</span></td></tr>' +
+    '<tr><td style="padding:16px 28px 22px;' + F + 'font-size:11.5px;line-height:1.6;color:#9E9E9E;border-top:1px solid #EEEEEE">How the score works: each system = (work completed + done on time) ÷ 2. ' +
+    'Checklist and FMS make 80% of the final score and Delegation 20%. This email is only for ' + escHtml_(x.name) + '.</td></tr>' +
+    '</table></td></tr></table></body></html>';
+  let text = 'Dear ' + x.name + ',\n\n' + intro.replace(/<[^>]+>/g, '') + '\n\nFINAL SCORE (' + P.title + '): ' + emMailFmt_(x.final) + (x.overall ? '\nBoth companies together: ' + emMailFmt_(x.overall.final) : '') +
+    '\n' + total + ' task(s) due · ' + onTime + ' on time · ' + bad.length + ' late or not done\n';
+  (x.systems || []).forEach(function (k) {
+    const s = x.sys[k] || {}, sc = k === 'cl' ? x.clScore : emNum_(emSysScore_(s)) ? emRound_(emSysScore_(s)) : 'N/A';
+    text += '- ' + (k === 'cl' ? 'Checklist' : EM_SYS_NAME[k] || k) + ': ' + emMailFmt_(sc) + ' (due ' + (s.assigned || 0) + ', done ' + (s.completed || 0) + ', on time ' + (s.onTime || 0) + ')\n';
+  });
+  if (bad.length) { text += '\nLATE OR NOT DONE\n'; shown.forEach(function (i) { text += '- ' + sysLabel(i) + ': ' + String(i.task || '').replace(/\s+/g, ' ') + ' — due ' + fmtShortY_(i.due) + ' — ' + (i.status === 'Pending' ? 'Not done' : i.status) + '\n'; }); }
+  if (link) text += '\nOpen my tasks & score: ' + link + '\n';
+  text += '\nIf anything here looks wrong, simply reply to this email.\n\nWarm regards,\nPC Team\n' + org;
+  return { subject: subject, html: html, text: text };
+}
+
+/** Preview (opts.send false) or send one score email. by = who clicked. Returns { to, subject, html, sent, log }. */
+function emScoreMail_(P, x, opts) {
+  opts = opts || {};
+  if (!x) throw new Error('This person has no EM Score in this period.');
+  const emp = getEmployee_(x.empId) || getEmployee_(emPersonId_(x.empId));
+  if (!emp) throw new Error('Employee ' + x.empId + ' not found.');
+  if (!isEmail_(emp.Email)) throw new Error(emp.Name + ' has no valid email — add it in Employees first.');
+  const mail = emScoreEmail_(P, x, emp);
+  const test = testMode_();
+  const out = { to: emp.Email, testTo: test ? test.to : '', subject: mail.subject, html: mail.html, sent: false };
+  if (!opts.send) { out.log = emScoreMailLog_(x.empId); return out; }
+  ensureSchema_();
+  const row = { SentAt: new Date(), EmpID: String(x.empId), Name: x.name, Email: test ? test.to + ' (test mode)' : emp.Email, Period: P.title, PeriodFrom: P.from, PeriodTo: P.to,
+    Final: emNum_(x.final) ? x.final : 'N/A', SentBy: String(opts.by || 'App'), Status: 'Sent', Error: '' };
+  try {
+    if (MailApp.getRemainingDailyQuota() < 1) throw new Error('Daily email limit reached — try again tomorrow.');
+    const o = { to: test ? test.to : emp.Email, subject: (test ? '[TEST → ' + emp.Name + ' <' + emp.Email + '>] ' : '') + mail.subject, htmlBody: mail.html, body: mail.text,
+      name: EM_MAIL_FROM, inlineImages: { zvlogo: logoBlob_() } };
+    const adminEmail = getSetting_('ADMIN_EMAIL', '');
+    if (isEmail_(adminEmail)) o.replyTo = adminEmail;
+    MailApp.sendEmail(o);
+  } catch (e) {
+    row.Status = 'Failed'; row.Error = String(e && e.message || e).slice(0, 300);
+  }
+  withLock_(function () { appendRows_(SHEET.SCOREMAIL, [row]); });
+  log_(row.SentBy, 'EM_SCORE_MAIL', String(x.empId), P.title + ' · ' + row.Status + (row.Error ? ' · ' + row.Error : '') + ' → ' + row.Email);
+  if (row.Status !== 'Sent') throw new Error('Email not sent: ' + row.Error);
+  out.sent = true; out.to = row.Email; out.log = emScoreMailLog_(x.empId);
+  return out;
+}
+
+/** "Send score mail to all employees": everyone with a score in this period → { people: [{ empId, name, location, final, email, sentToday, skip }], testTo }.
+ *  email '' = no valid address · sentToday = already got this period's score today · skip = director left out of the automatic emails (not ticked at first). */
+function emScoreMailAllInfo_(P, rows) {
+  const today = todayYmd_(), got = {}, test = testMode_(), skip = DAILY_SKIP;
+  let log = [];
+  try { log = readAll_(SHEET.SCOREMAIL); } catch (e) { log = []; }
+  log.forEach(function (r) {
+    if (r.Status === 'Sent' && r.Period === P.title && (ymd_(r.PeriodFrom) || String(r.PeriodFrom)) === P.from && r.SentAt instanceof Date && ymd_(r.SentAt) === today) got[String(r.EmpID)] = true;
+  });
+  const emps = {};
+  getEmployees_().forEach(function (e) { emps[String(e.EmpID)] = e; });
+  return {
+    testTo: test ? test.to : '',
+    people: rows.filter(function (x) { return emNum_(x.final); }).map(function (x) {
+      const e = emps[String(x.empId)] || emps[String(emPersonId_(x.empId))];
+      return { empId: String(x.empId), name: x.name, location: x.location || '', final: x.final, email: e && isEmail_(e.Email) ? String(e.Email).trim() : '', sentToday: !!got[String(x.empId)], skip: skip.indexOf(String(emPersonId_(x.empId))) >= 0 };
+    }).sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); }),
+  };
+}
+
+/** Score emails sent to a person (newest first). */
+function emScoreMailLog_(empId) {
+  const ids = [String(empId), String(emPersonId_(empId))];
+  let rows = [];
+  try { rows = readAll_(SHEET.SCOREMAIL); } catch (e) { return []; }
+  return rows.filter(function (r) { return ids.indexOf(String(r.EmpID)) >= 0; })
+    .map(function (r) { return { at: stamp_(r.SentAt), period: r.Period, from: ymd_(r.PeriodFrom) || String(r.PeriodFrom), to: ymd_(r.PeriodTo) || String(r.PeriodTo), final: r.Final, email: r.Email, by: r.SentBy, status: r.Status, error: r.Error }; })
+    .sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
+}
+
+/* =========================================================================
+ * EM Score → "Mail to Director": one email with the scores of the employees ticked in the popup (15 Dec 2026).
+ * The address is kept in the DIRECTOR_EMAIL setting (first: zam@zvsteels.com) and can be changed in the popup.
+ * Every send is logged in ScoreEmails with EmpID "DIRECTOR".
+ * ========================================================================= */
+const EM_DIRECTOR_DEFAULT = 'zam@zvsteels.com';
+/** Sender name on the EM Score emails (to employees and to the director) */
+const EM_MAIL_FROM = 'PC Team - Shifa';
+
+function emDirectorEmail_(P, rows) {
+  const F = 'font-family:Roboto,Segoe UI,Helvetica,Arial,sans-serif;', org = APP.COMPANY, brand = '#5E35B1';
+  const range = fmtShortY_(P.from) + ' – ' + fmtShortY_(P.to);
+  // each name opens that person's detailed score in the app (sign-in first if needed)
+  const base = webAppUrl_();
+  const link = function (x) { return base ? base + '?em=' + encodeURIComponent(P.key) + '&emp=' + encodeURIComponent(x.empId) + '&from=' + encodeURIComponent(P.from) : ''; };
+  const running = P.key === 'week' || P.key === 'month';
+  const scored = rows.filter(function (x) { return emNum_(x.final); });
+  const avg = scored.length ? scored.reduce(function (s, x) { return s + x.final; }, 0) / scored.length : 'N/A';
+  const perfect = scored.filter(function (x) { return x.final === 0; }).length, weak = scored.filter(function (x) { return x.final < -50; }).length;
+  const subject = 'EM Score — ' + P.title + ' (' + range + '): ' + rows.length + ' employee' + (rows.length === 1 ? '' : 's') + ', average ' + emMailFmt_(avg);
+  const chip = function (v, big) {
+    return '<span style="' + F + 'display:inline-block;padding:' + (big ? '6px 14px' : '2px 8px') + ';border-radius:' + (big ? '8px' : '10px') + ';background:' + EM_MAIL_COLOR(v) +
+      ';color:#fff;font-size:' + (big ? '20px' : '12px') + ';font-weight:700;white-space:nowrap">' + emMailFmt_(v) + '</span>';
+  };
+  const td = function (c) { return 'style="' + F + 'padding:7px 8px;border-bottom:1px solid #EEEEEE;font-size:12.5px;color:#212121' + (c ? ';text-align:center' : '') + '"'; };
+  const th = function (t, c) { return '<th style="' + F + 'padding:8px;background:#EDE7F6;color:#4527A0;font-size:11.5px;text-align:' + (c ? 'center' : 'left') + '">' + t + '</th>'; };
+  const sorted = rows.slice().sort(function (a, b) {   // worst first, N/A last
+    const av = emNum_(a.final) ? a.final : 1, bv = emNum_(b.final) ? b.final : 1;
+    return av - bv || String(a.name).localeCompare(String(b.name));
+  });
+  const body = sorted.map(function (x, i) {
+    const u = link(x), nm = '<b>' + escHtml_(x.name) + '</b>';
+    return '<tr><td ' + td(1) + '>' + (i + 1) + '</td><td ' + td() + '>' + (u ? '<a href="' + escHtml_(u) + '" style="color:' + brand + ';text-decoration:none">' + nm + ' <span style="font-size:11px;font-weight:400;text-decoration:underline">details ›</span></a>' : nm) +
+      '<div style="color:#757575;font-size:11px">' + escHtml_(x.empId) + ' · ' + escHtml_(x.location || '') + '</div></td>' +
+      '<td ' + td(1) + '>' + chip(x.final) + '</td><td ' + td(1) + '>' + emMailFmt_(x.clScore) + '</td><td ' + td(1) + '>' + emMailFmt_(x.fmsScore) + '</td><td ' + td(1) + '>' + emMailFmt_(x.delAvg) + '</td>' +
+      '<td ' + td(1) + '>' + (x.assigned || 0) + '</td><td ' + td(1) + ' style="color:#2E7D32">' + (x.onTime || 0) + '</td><td ' + td(1) + '>' + (x.delayed || 0) + '</td><td ' + td(1) + '>' + (x.pending || 0) + '</td></tr>';
+  }).join('');
+  const html = '<!doctype html><html><body style="margin:0;padding:0;background:#ECEFF1">' +
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ECEFF1;padding:24px 10px"><tr><td align="center">' +
+    '<table role="presentation" width="760" cellspacing="0" cellpadding="0" style="max-width:760px;width:100%;background:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.12)">' +
+    emailHeader_(brand, 'EM Score report · ' + P.title) +
+    '<tr><td style="padding:24px 24px 4px;' + F + 'font-size:16px;color:#212121">Dear <b>Sir</b>,</td></tr>' +
+    '<tr><td style="padding:6px 24px 14px;' + F + 'font-size:14px;line-height:1.7;color:#424242">Please find below the EM Score of ' + rows.length + ' employee' + (rows.length === 1 ? '' : 's') +
+      ' for <b>' + escHtml_(P.title) + '</b> (' + range + '), lowest score first.' + (base ? ' Click a name to see that person\'s detailed score.' : '') + (running ? ' This period is still running, so the scores can change until it ends.' : '') + '</td></tr>' +
+    '<tr><td style="padding:0 24px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #E0E0E0;border-radius:6px"><tr>' +
+      '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">AVERAGE<div style="margin-top:6px">' + chip(avg, true) + '</div></td>' +
+      '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">EMPLOYEES<div style="margin-top:6px;font-size:20px;font-weight:700;color:#212121">' + rows.length + '</div></td>' +
+      '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">PERFECT (0.00)<div style="margin-top:6px;font-size:20px;font-weight:700;color:#2E7D32">' + perfect + '</div></td>' +
+      '<td style="padding:12px 16px;' + F + 'font-size:12px;color:#757575">BELOW −50<div style="margin-top:6px;font-size:20px;font-weight:700;color:#C62828">' + weak + '</div></td>' +
+    '</tr></table></td></tr>' +
+    '<tr><td style="padding:16px 24px 0"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #EEEEEE;border-radius:6px;border-collapse:separate">' +
+      '<tr>' + th('#', 1) + th('Employee') + th('Final', 1) + th('Checklist', 1) + th('FMS', 1) + th('Delegation', 1) + th('Tasks', 1) + th('On time', 1) + th('Delayed', 1) + th('Pending', 1) + '</tr>' + body + '</table></td></tr>' +
+    '<tr><td style="padding:22px 24px 4px;' + F + 'font-size:14px;line-height:1.6;color:#424242">Warm regards,<br><b>PC Team</b><br><span style="color:#757575">' + escHtml_(org) + '</span></td></tr>' +
+    '<tr><td style="padding:14px 24px 20px;' + F + 'font-size:11.5px;line-height:1.6;color:#9E9E9E;border-top:1px solid #EEEEEE">0.00 = best, −100 = worst. Final = Checklist 40% + FMS 40% + Delegation 20% (no FMS: Checklist 80%; no Checklist: FMS 80%). N/A = no task due in that system.</td></tr>' +
+    '</table></td></tr></table></body></html>';
+  let text = 'Dear Sir,\n\nEM Score of ' + rows.length + ' employee(s) for ' + P.title + ' (' + range + '), lowest first.' + (running ? ' This period is still running.' : '') +
+    '\nAverage ' + emMailFmt_(avg) + ' · Perfect ' + perfect + ' · Below −50: ' + weak + '\n\n';
+  sorted.forEach(function (x, i) {
+    text += (i + 1) + '. ' + x.name + ' (' + x.empId + ') — Final ' + emMailFmt_(x.final) + ' · Checklist ' + emMailFmt_(x.clScore) + ' · FMS ' + emMailFmt_(x.fmsScore) + ' · Delegation ' + emMailFmt_(x.delAvg) +
+      ' · tasks ' + (x.assigned || 0) + ', on time ' + (x.onTime || 0) + ', delayed ' + (x.delayed || 0) + ', pending ' + (x.pending || 0) + '\n' + (link(x) ? '   Details: ' + link(x) + '\n' : '');
+  });
+  text += '\nWarm regards,\nPC Team\n' + org;
+  return { subject: subject, html: html, text: text, avg: avg };
+}
+
+/** Preview (opts.send false) or send the director report. rows = EM Score rows ticked in the popup · opts = { send, by, to }. */
+function emDirectorMail_(P, rows, opts) {
+  opts = opts || {};
+  rows = (rows || []).filter(Boolean);
+  const to = String(opts.to || getSetting_('DIRECTOR_EMAIL', EM_DIRECTOR_DEFAULT)).trim();
+  const out = { to: to, saved: getSetting_('DIRECTOR_EMAIL', EM_DIRECTOR_DEFAULT), sent: false };
+  if (!rows.length) throw new Error('Tick at least one employee.');
+  if (!isEmail_(to)) throw new Error('Please enter a valid director email.');
+  const mail = emDirectorEmail_(P, rows);
+  const test = testMode_();
+  out.testTo = test ? test.to : ''; out.subject = mail.subject; out.html = mail.html;
+  if (!opts.send) { out.log = emScoreMailLog_('DIRECTOR'); return out; }
+  ensureSchema_();
+  const row = { SentAt: new Date(), EmpID: 'DIRECTOR', Name: 'Director report · ' + rows.length + ' employee' + (rows.length === 1 ? '' : 's'), Email: test ? test.to + ' (test mode)' : to,
+    Period: P.title, PeriodFrom: P.from, PeriodTo: P.to, Final: emNum_(mail.avg) ? emRound_(mail.avg) : 'N/A', SentBy: String(opts.by || 'App'), Status: 'Sent', Error: '' };
+  try {
+    if (MailApp.getRemainingDailyQuota() < 1) throw new Error('Daily email limit reached — try again tomorrow.');
+    const o = { to: test ? test.to : to, subject: (test ? '[TEST → ' + to + '] ' : '') + mail.subject, htmlBody: mail.html, body: mail.text,
+      name: EM_MAIL_FROM, inlineImages: { zvlogo: logoBlob_() } };
+    const adminEmail = getSetting_('ADMIN_EMAIL', '');
+    if (isEmail_(adminEmail)) o.replyTo = adminEmail;
+    MailApp.sendEmail(o);
+  } catch (e) {
+    row.Status = 'Failed'; row.Error = String(e && e.message || e).slice(0, 300);
+  }
+  withLock_(function () { appendRows_(SHEET.SCOREMAIL, [row]); });
+  if (to !== out.saved) { PropertiesService.getScriptProperties().setProperty('DIRECTOR_EMAIL', to); out.saved = to; }   // the address used last is remembered
+  log_(row.SentBy, 'EM_DIRECTOR_MAIL', 'DIRECTOR', P.title + ' · ' + rows.length + ' employees · ' + row.Status + (row.Error ? ' · ' + row.Error : '') + ' → ' + row.Email);
+  if (row.Status !== 'Sent') throw new Error('Email not sent: ' + row.Error);
+  out.sent = true; out.to = row.Email; out.log = emScoreMailLog_('DIRECTOR');
+  return out;
 }

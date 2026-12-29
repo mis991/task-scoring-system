@@ -49,15 +49,14 @@ const CHECKLIST_ROSTER = {
       "Nitin Maurya": "CRMS",
       "Neeraj Tiwari": "CRMS",
       "Rahul Patil": "Inward",
-      "Rahul Lalwani": "Back Office",
-      "Nitin Ranawle": "Outside QC & Production"
+      "Rahul Lawand": "Back Office",
+      "Nitin Ranaware": "Outside QC & Production"
     },
     "Alco": {
       "Shaikh": "Accounts",
       "Pavitra": "Accounts",
       "Tasneem": "HR",
       "Shifa": "PC",
-      "Sahadev": "Factory",
       "Nitin.C": "Factory",
       "Saroj.C": "Factory",
       "Sunil Prajapati": "Factory",
@@ -68,12 +67,16 @@ const CHECKLIST_ROSTER = {
       "Navin Kumar": "QC",
       "Pramod": "QC",
       "Shyam Konde": "Loading / Unloading",
-      "Santosh Gadke": "Supply Chain Management",
+      "Santosh Ghadge": "Supply Chain Management",
       "Shahnoor Inamdar": "Admin",
       "Chetan": "Admin"
     }
   },
   "aliases": {
+    "Naween Kumar": "Navin Kumar",
+    "Rahul Lalwani": "Rahul Lawand",
+    "Nitin Ranawle": "Nitin Ranaware",
+    "Santosh Gadke": "Santosh Ghadge",
     "Sahadev Sharma": "Sahadev",
     "Nitin Choudhary": "Nitin.C",
     "Saroj Choudhary": "Saroj.C",

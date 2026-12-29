@@ -19,13 +19,16 @@
  *   Delegation → new-task email when added / re-assigned / date changed; date-revised email on Revise
  *              → reminder 2 days before the planned date (morning run, default 9:00); catch-up next morning
  *                if a run was missed; tasks added in the app with ≤ 2 days left only get the new-task email
- *   Checklist  → email when a recurring task is added; one email per checklist task on its due day
+ *   Checklist  → email when a recurring task is added, its dates change or one date is moved
+ *   Daily email (28 Dec 2026, DAILY_MAIL) → at the morning hour ONE email per person with everything that waits: overdue, due today
+ *                (Checklist, Delegation, FMS) and Delegation due in the next 2 days. While it is on, it replaces the 2-day reminder.
+ *   Two switches (Settings → Emails): AUTO_MAIL = new-task emails, DAILY_MAIL = the daily email
  * Priority when the daily Gmail limit is reached: reminders → revisions → new tasks → checklist; the rest
  * waits in the queue ("Daily limit — waiting") and goes as soon as the limit resets.
  */
 
-const KIND_PRIORITY = { DEL_REMIND: 1, DEL_REVISE: 2, DEL_ASSIGN: 3, DEL_NUDGE: 4, CL_TODAY: 5, CL_NUDGE: 5, CL_ASSIGN: 6 };
-const KIND_LABEL = { DEL_REMIND: '2-day reminder', DEL_REVISE: 'Date revised', DEL_ASSIGN: 'New task', DEL_NUDGE: 'Follow-up (manual)', CL_TODAY: 'Checklist — due today', CL_NUDGE: 'Checklist reminder (manual)', CL_ASSIGN: 'New checklist task' };
+const KIND_PRIORITY = { DEL_REMIND: 1, DEL_REVISE: 2, DEL_ASSIGN: 3, DEL_NUDGE: 4, DAILY: 4, CL_TODAY: 5, CL_NUDGE: 5, CL_ASSIGN: 6, CL_REVISE: 6, CL_MOVED: 6 };
+const KIND_LABEL = { DEL_REMIND: '2-day reminder', DEL_REVISE: 'Date revised', DEL_ASSIGN: 'New task', DEL_NUDGE: 'Follow-up (manual)', CL_TODAY: 'Checklist — due today', CL_NUDGE: 'Checklist reminder (manual)', CL_ASSIGN: 'New checklist task', DAILY: 'Daily task email', CL_REVISE: 'Checklist dates changed', CL_MOVED: 'Checklist date changed' };
 
 /** items: [{emp, kind, ref, payload}] — caller should hold the script lock. Same kind + task already waiting → not queued twice. */
 function enqueue_(items) {
@@ -65,14 +68,148 @@ function queueJob() {
   if (!s || s.getLastRow() < 2) return;
   const statuses = s.getRange(2, COLS.EmailQueue.indexOf('Status') + 1, s.getLastRow() - 1, 1).getValues();
   if (!statuses.some(function (r) { return r[0] === 'Queued'; })) return;
-  flushQueue_();
+  flushQueue_({ max: MAIL_BATCH });
+}
+
+/** The server sends in small batches (every 30 seconds while emails wait): sending blocks the app, so 40 emails at once would freeze it. */
+const MAIL_BATCH = 2;
+function mailBatchJob() {
+  const s = SpreadsheetApp.getActive().getSheetByName(SHEET.QUEUE);
+  if (!s || s.getLastRow() < 2) return;
+  const statuses = s.getRange(2, COLS.EmailQueue.indexOf('Status') + 1, s.getLastRow() - 1, 1).getValues();
+  if (!statuses.some(function (r) { return r[0] === 'Queued'; }) || MailApp.getRemainingDailyQuota() < 1) return;
+  // new-task emails wait for the 10-minute run, so tasks added one after another reach the person as ONE email
+  const old = Date.now() - 10 * 60000;
+  const ids = readAll_(SHEET.QUEUE).filter(function (q) { return q.Status === 'Queued' && (q.Kind === 'DAILY' || !(q.CreatedAt instanceof Date) || q.CreatedAt.getTime() < old); }).map(function (q) { return String(q.QueueID); });
+  if (ids.length) flushQueue_({ max: MAIL_BATCH, only: ids });
 }
 
 /** Morning (default 9 AM IST) — reminders + today's checklist, then send. Idempotent. */
 function dailyJob() {
   withLock_(function () { syncChecklist_(null); });
   withLock_(function () { queueMorningReminders_(); });
-  return flushQueue_();
+  withLock_(function () { queueDaily_(); });
+  return flushQueue_({ max: MAIL_BATCH });   // the rest follows in batches (mailBatchJob)
+}
+
+/* ================================ DAILY EMAIL ================================ */
+
+const DAILY_MAX = 10;   // tasks listed per block (oldest first); the rest is given as a number
+const DAILY_SKIP = ['ID-46', 'ID-50'];   // directors: no daily email (decided 28 Dec 2026); new-task emails and manual reminders still reach them
+function dailyMail_() { return getSetting_('DAILY_MAIL', 'off') === 'on'; }
+
+function api_setDailyMail(token, on) {
+  requireAdmin_(token);
+  PropertiesService.getScriptProperties().setProperty('DAILY_MAIL', on ? 'on' : 'off');
+  log_('App', 'MAIL_DAILY_SWITCH', '', on ? 'Daily task email ON' : 'Daily task email OFF');
+  return { dailyMail: on ? 'on' : 'off' };   // nothing is sent now: the next morning run sends the first one
+}
+
+/** Everything that waits for each person today → { personId: { emp, cl: [], del: [], fms: [] } }, each item { task, due, extra }, oldest first. */
+function dailyWork_() {
+  const today = todayYmd_(), limit = addDays_(today, APP.DELEGATION_REMIND_DAYS), emps = {}, by = {};
+  getEmployees_().forEach(function (e) { emps[String(e.EmpID)] = e; });
+  const add = function (empId, kind, item) {
+    const id = String(emPersonId_(empId));   // ZV + ALCO record of one person → one email
+    if (by[id] === undefined) {
+      const act = personIds_(id).map(function (x) { return emps[x]; }).filter(function (e) { return e && isActive_(e); });
+      const emp = act.filter(function (e) { return isEmail_(e.Email); })[0] || act[0];
+      by[id] = emp ? { emp: emp, cl: [], del: [], fms: [] } : null;
+    }
+    if (by[id]) by[id][kind].push(item);
+  };
+  readAll_(SHEET.CL).forEach(function (c) {
+    const due = String(c.DueDay || ymd_(c.Planned));
+    if (c.Status === 'Pending' && due && due <= today) add(c.EmpID, 'cl', { task: c.Task, due: due, extra: FREQ_LABEL[String(c.Freq).toUpperCase()] || '' });
+  });
+  readAll_(SHEET.DEL).forEach(function (t) {
+    const due = ymd_(t.PlannedDate);
+    if (t.Status === 'Pending' && due && due <= limit) add(t.EmpID, 'del', { task: t.Task, due: due, extra: '' });
+  });
+  readAll_(SHEET.FMS).forEach(function (f) {
+    if (f.Actual || !f.EmpID || !(f.Planned instanceof Date) || EM_FMS_ONLY.indexOf(String(f.Sys)) < 0) return;
+    const due = ymd_(f.Planned);
+    if (due <= today) add(f.EmpID, 'fms', { task: f.Step, due: due, extra: [EM_SYS_NAME[String(f.Sys)], String(f.Ref || '')].filter(Boolean).join(' · ') });
+  });
+  Object.keys(by).forEach(function (k) {
+    if (!by[k]) { delete by[k]; return; }
+    ['cl', 'del', 'fms'].forEach(function (x) { by[k][x].sort(function (a, b) { return a.due < b.due ? -1 : a.due > b.due ? 1 : 0; }); });
+  });
+  return by;
+}
+
+/** Morning run: one DAILY row per person with something waiting. Not on a holiday or the person's weekly off; never twice on one day. */
+function queueDaily_() {
+  if (!dailyMail_()) return 0;
+  const today = todayYmd_(), hol = holidaySet_();
+  if (hol[today]) return 0;
+  const work = dailyWork_(), had = {}, items = [], noEmail = [];
+  readAll_(SHEET.QUEUE).forEach(function (q) { if (q.Kind === 'DAILY' && String(q.RefID) === today && q.Status !== 'Failed') had[emPersonId_(q.EmpID)] = 1; });
+  Object.keys(work).forEach(function (id) {
+    const emp = work[id].emp;
+    if (DAILY_SKIP.indexOf(id) >= 0) return;
+    if (!isWorkingDay_(today, hol, weekOffOf_(emp))) return;
+    if (!isEmail_(emp.Email)) { noEmail.push(emp.Name); return; }
+    if (!had[id]) items.push({ emp: emp, kind: 'DAILY', ref: today });
+  });
+  enqueue_(items);
+  PropertiesService.getScriptProperties().setProperty('DAILY_LAST', JSON.stringify({ day: today, people: Object.keys(had).length + items.length, noEmail: noEmail }));
+  if (items.length) log_('System', 'MAIL_DAILY', today, items.length + ' daily email(s)' + (noEmail.length ? ' · no email address: ' + noEmail.join(', ') : ''));
+  return items.length;
+}
+
+/** items = [{ v: { emp, work } }] of one inbox (more than one only when an inbox is shared). */
+function buildDailyEmail_(inbox, items, ctx, test) {
+  const F = 'font-family:Roboto,Segoe UI,Helvetica,Arial,sans-serif;', today = ctx.today, MOD = { cl: 'Checklist', del: 'Delegation', fms: 'FMS' };
+  const names = uniqNames_(items), shared = names.length > 1, who = shared ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0];
+  const GROUPS = [
+    { t: 'Overdue', c: '#C62828', f: function (x) { return x.due < today; } },
+    { t: 'Due today', c: '#E65100', f: function (x) { return x.due === today; } },
+    { t: 'Delegation due in the next ' + APP.DELEGATION_REMIND_DAYS + ' days', c: '#1565C0', f: function (x) { return x.due > today; } }];
+  const count = function (f) { return items.reduce(function (n, it) { return n + ['cl', 'del', 'fms'].reduce(function (m, k) { return m + it.v.work[k].filter(f).length; }, 0); }, 0); };
+  const nums = GROUPS.map(function (g) { return count(g.f); });
+  const parts = [nums[0] ? nums[0] + ' overdue' : '', nums[1] ? nums[1] + ' due today' : '', nums[2] ? nums[2] + ' coming up' : ''].filter(Boolean);
+  const subject = 'Your tasks for ' + fmtShortY_(today) + ': ' + parts.join(', ') + (shared ? ' — for ' + who : '');
+  const intro = 'Here is everything waiting for you today. ' + (nums[0] ? 'Kindly start with the overdue tasks.' : 'Kindly complete the tasks on or before their dates.');
+  const has = function (k) { return items.some(function (it) { return it.v.work[k].length; }); };
+  const how = [has('cl') ? 'Checklist: mark each task as done on your task page.' : '', has('del') ? 'Delegation: send the proof to HR, who will mark the task as done.' : '', has('fms') ? 'FMS: complete the step in its own FMS app or sheet.' : ''].filter(Boolean);
+  let text = 'Dear ' + who + ',\n\n' + intro + '\n', body = '';
+  items.forEach(function (it) {
+    const w = it.v.work, emp = it.v.emp;
+    if (shared) { body += '<tr><td style="padding:22px 28px 0;' + F + 'font-size:16px;font-weight:700;color:#0D47A1">For ' + escHtml_(emp.Name) + '</td></tr>'; text += '\nFOR ' + emp.Name.toUpperCase() + '\n'; }
+    GROUPS.forEach(function (g) {
+      ['cl', 'del', 'fms'].forEach(function (k) {
+        const list = w[k].filter(g.f);
+        if (!list.length) return;
+        const head = g.t + (g.f({ due: '9999' }) ? '' : ' · ' + MOD[k]), more = list.length - DAILY_MAX;
+        body += '<tr><td style="padding:18px 28px 0"><div style="' + F + 'font-size:13px;font-weight:700;color:' + g.c + ';padding-bottom:6px">' + escHtml_(head) + ' (' + list.length + ')</div>' +
+          '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #E0E0E0;border-left:4px solid ' + g.c + ';border-radius:6px">' +
+          list.slice(0, DAILY_MAX).map(function (x, i) {
+            const line = i ? 'border-top:1px solid #EEEEEE;' : '';
+            return '<tr><td style="padding:9px 14px;' + line + F + 'font-size:14px;line-height:1.45;color:#212121">' + escHtml_(truncate_(x.task, 180)) + (x.extra ? '<div style="font-size:12px;color:#757575;margin-top:2px">' + escHtml_(truncate_(x.extra, 90)) + '</div>' : '') +
+              '</td><td align="right" style="padding:9px 14px;' + line + F + 'font-size:12.5px;color:#424242;white-space:nowrap;vertical-align:top">' + fmtShortY_(x.due) + (x.due === today ? '' : '<div style="font-size:12px;color:' + g.c + '">' + whenLabel_(x.due) + '</div>') + '</td></tr>';
+          }).join('') +
+          (more > 0 ? '<tr><td colspan="2" style="padding:9px 14px;border-top:1px solid #EEEEEE;' + F + 'font-size:12.5px;color:#757575">and ' + more + ' more' + (g.f({ due: '0' }) ? ' (the oldest ' + DAILY_MAX + ' are shown)' : '') + '</td></tr>' : '') + '</table></td></tr>';
+        text += '\n' + head.toUpperCase() + ' (' + list.length + ')\n' + list.slice(0, DAILY_MAX).map(function (x) { return '- ' + truncate_(x.task, 180) + ' — ' + fmtShortY_(x.due) + (x.extra ? ' · ' + x.extra : ''); }).join('\n') + (more > 0 ? '\nand ' + more + ' more' : '') + '\n';
+      });
+    });
+    const link = w.cl.length || w.del.length ? empLink_(emp.EmpID) : '';
+    if (link) {
+      body += '<tr><td style="padding:18px 28px 0"><a href="' + link + '" style="display:inline-block;background:#1976D2;color:#ffffff;text-decoration:none;' + F + 'font-size:14px;font-weight:600;padding:12px 24px;border-radius:4px">' + (shared ? escHtml_(emp.Name) + ': open my tasks' : 'Open my tasks') + '</a></td></tr>';
+      text += '\nOpen my tasks: ' + link + '\n';
+    }
+  });
+  const banner = test ? '<tr><td style="background:#FFF4E5;padding:10px 28px;' + F + 'font-size:12.5px;color:#663C00">🧪 <b>TEST</b> — this email was NOT sent to ' + escHtml_(who) + ' (' + escHtml_(inbox) + '). It was delivered only to ' + escHtml_(test.to) + '.</td></tr>' : '';
+  const sign = ['PC Team - Shifa'].concat(has('del') ? ['Delegation: ' + MAIL_OWNER.del.name] : []);
+  const html = '<!doctype html><html><body style="margin:0;padding:0;background:#ECEFF1"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ECEFF1;padding:24px 10px"><tr><td align="center">' +
+    '<table role="presentation" width="620" cellspacing="0" cellpadding="0" style="max-width:620px;width:100%;background:#ffffff;border-radius:8px;overflow:hidden">' + banner + emailHeader_('#1976D2', 'Your tasks for today') +
+    '<tr><td style="padding:24px 28px 4px;' + F + 'font-size:16px;color:#212121">Dear <b>' + escHtml_(who) + '</b>,</td></tr>' +
+    '<tr><td style="padding:4px 28px 0;' + F + 'font-size:14px;line-height:1.6;color:#424242">' + intro + '<br><b>' + parts.join(' · ') + '</b></td></tr>' + body +
+    '<tr><td style="padding:18px 28px 0;' + F + 'font-size:12.5px;line-height:1.7;color:#616161">' + how.join('<br>') + '</td></tr>' +
+    '<tr><td style="padding:20px 28px 4px;' + F + 'font-size:14px;line-height:1.6;color:#424242">With regards,<br>' + sign.map(escHtml_).join('<br>') + '<br>' + escHtml_(APP.COMPANY) + '</td></tr>' +
+    '<tr><td style="padding:14px 28px 22px;' + F + 'font-size:11.5px;line-height:1.6;color:#9E9E9E">This email goes out every working morning when something is waiting. If something is not correct, simply reply to it.</td></tr></table></td></tr></table></body></html>';
+  text += '\n' + how.join('\n') + '\n\nWith regards,\n' + sign.join('\n') + '\n' + APP.COMPANY;
+  return { subject: subject, html: html, text: (test ? '[TEST — not sent to ' + inbox + ']\n\n' : '') + text, from: EM_MAIL_FROM };
 }
 
 /** Which delegation tasks are due for their 2-day reminder on `today` (pure rule, shared with the forecast). */
@@ -88,13 +225,13 @@ function reminderDue_(t, today) {
   return !(leadDays <= APP.DELEGATION_REMIND_DAYS && t.CreatedBy !== 'Initial data' && t.CreatedBy !== 'Old system');   // loaded tasks never got a new-task email here
 }
 
-/** Delegation automail switch (top of the Delegation screen). OFF = no automatic email at all; manual buttons still work. */
+/** New-task emails (Delegation + Checklist: added, re-assigned, date changed). OFF = none of them; manual buttons still work. */
 function autoMail_() { return getSetting_('AUTO_MAIL', 'on') === 'on'; }
 
 function api_setAutoMail(token, on) {
   requireAdmin_(token);
   PropertiesService.getScriptProperties().setProperty('AUTO_MAIL', on ? 'on' : 'off');
-  log_('App', 'AUTO_MAIL', '', on ? 'Delegation automail ON' : 'Delegation automail OFF');
+  log_('App', 'AUTO_MAIL', '', on ? 'New-task emails ON' : 'New-task emails OFF');
   // Switched ON → reminders that are due now (0–2 days before the planned date) go straight away.
   let queued = 0, res = null;
   if (on) {
@@ -111,7 +248,7 @@ function api_setAutoMail(token, on) {
  * (as long as it is still 0–2 days before the planned date).
  */
 function queueMorningReminders_() {
-  if (!autoMail_()) return 0;
+  if (!autoMail_() || dailyMail_()) return 0;   // the daily email lists the same tasks
   const today = todayYmd_();
   const now = new Date();
   const emps = {};
@@ -134,7 +271,7 @@ function forecastMorning_(ymd) {
   const emps = {};
   getEmployees_().forEach(function (e) { emps[String(e.EmpID)] = e; });
   let del = 0;
-  if (autoMail_()) readAll_(SHEET.DEL).forEach(function (t) {
+  if (autoMail_() && !dailyMail_()) readAll_(SHEET.DEL).forEach(function (t) {
     const e = emps[String(t.EmpID)];
     if (!e || !isActive_(e)) return;
     const copy = { Status: t.Status, ReminderSentAt: t.ReminderSentAt, PlannedDate: t.PlannedDate, CreatedAt: t.CreatedAt, CreatedBy: t.CreatedBy };
@@ -178,7 +315,8 @@ function emailOwners_(emps) {
 function emailHealth_(e, owners) {
   if (!String(e.Email || '').trim()) return { s: 'missing' };
   if (!isEmail_(e.Email)) return { s: 'invalid' };
-  const others = (owners[String(e.Email).toLowerCase()] || []).filter(function (o) { return String(o.EmpID) !== String(e.EmpID); });
+  // the two IDs of one person (ZV + ALCO, EM_SAME_PERSON) are not "someone else" in the same inbox
+  const others = (owners[String(e.Email).toLowerCase()] || []).filter(function (o) { return String(emPersonId_(o.EmpID)) !== String(emPersonId_(e.EmpID)); });
   if (others.length && String(e.EmailOK) !== 'Shared OK') return { s: 'shared', with: others.map(function (o) { return o.Name; }) };
   return { s: 'ok', shared: others.length ? others.map(function (o) { return o.Name; }) : null };
 }
@@ -188,6 +326,15 @@ function verifyQueued_(q, ctx) {
   const emp = ctx.emps[String(q.EmpID)];
   if (!emp) return { status: 'Skipped', reason: 'Person no longer exists' };
   if (!isActive_(emp)) return { status: 'Skipped', reason: emp.Name + ' is inactive' };
+  if (q.Kind === 'DAILY') {
+    if (String(q.RefID) !== ctx.today) return { status: 'Skipped', reason: 'Daily email of an earlier day' };
+    if (DAILY_SKIP.indexOf(String(emPersonId_(emp.EmpID))) >= 0) return { status: 'Skipped', reason: emp.Name + ' is left out of the daily email' };
+    if (!isEmail_(emp.Email)) return { status: 'Skipped', reason: 'No valid email for ' + emp.Name };
+    ctx.daily = ctx.daily || dailyWork_();
+    const work = ctx.daily[String(emPersonId_(emp.EmpID))];
+    if (!work) return { status: 'Skipped', reason: 'Nothing is waiting any more' };
+    return { send: true, emp: emp, work: work, type: 'daily' };
+  }
   const h = emailHealth_(emp, ctx.owners);
   if (h.s === 'missing') return { status: 'Held', reason: 'No email for ' + emp.Name + ' — add it in Employees' };
   if (h.s === 'invalid') return { status: 'Held', reason: 'Email "' + emp.Email + '" is not valid — fix it in Employees' };
@@ -213,14 +360,14 @@ function verifyQueued_(q, ctx) {
     if (String(c.DueDay) !== today) return { status: 'Skipped', reason: 'Not due today any more' };
     return { send: true, emp: emp, task: c, type: 'cl' };
   }
-  if (q.Kind === 'CL_NUDGE') {   // manual reminder from the row button: any pending checklist item of this person
+  if (q.Kind === 'CL_NUDGE' || q.Kind === 'CL_MOVED') {   // manual reminder from the row button: any pending checklist item of this person
     const c = ctx.cl[ref];
     if (!c) return { status: 'Skipped', reason: 'Checklist item not found' };
     if (String(c.EmpID) !== String(emp.EmpID)) return { status: 'Skipped', reason: 'Checklist item now belongs to someone else' };
     if (c.Status !== 'Pending') return { status: 'Skipped', reason: 'Already ' + c.Status };
     return { send: true, emp: emp, task: c, type: 'cl' };
   }
-  if (q.Kind === 'CL_ASSIGN') {
+  if (q.Kind === 'CL_ASSIGN' || q.Kind === 'CL_REVISE') {
     const s = ctx.sch[ref];
     if (!s || !schActive_(s)) return { status: 'Skipped', reason: 'Recurring task paused or deleted' };
     if (String(s.EmpID) !== String(emp.EmpID)) return { status: 'Skipped', reason: 'Recurring task now belongs to someone else' };
@@ -243,7 +390,7 @@ function sendContext_() {
   return { emps: emps, owners: emailOwners_(list), del: del, cl: cl, sch: sch, open: open, pendingRefs: pendingRefs, today: today, hol: holidaySet_() };
 }
 
-/** opts.limit (tests) caps how many emails this run may send. */
+/** opts.limit (tests) caps how many emails this run may send; opts.max = batch size, the rest stays queued for the next batch. */
 function flushQueue_(opts) {
   opts = opts || {};
   const start = Date.now();
@@ -261,7 +408,7 @@ function flushQueue_(opts) {
   const ccAdmin = !test && getSetting_('CC_ADMIN', 'no') === 'yes' && isEmail_(getSetting_('ADMIN_EMAIL', ''));
   let quota = Math.min(MailApp.getRemainingDailyQuota(), opts.limit === undefined ? 1e9 : opts.limit);
   const results = [];
-  let sent = 0, emails = 0, left = 0, held = 0, skipped = 0;
+  let sent = 0, emails = 0, left = 0, held = 0, skipped = 0, tried = 0;
   // 2) verify every row, then group by inbox: ONE email per inbox with all its tasks (10 tasks → 1 email);
   //    a shared inbox gets one email with each task under the name of its owner
   const units = [], unitOf = {};
@@ -273,12 +420,17 @@ function flushQueue_(opts) {
       return;
     }
     const inbox = String(v.emp.Email).trim().toLowerCase();
-    if (!unitOf[inbox]) { unitOf[inbox] = { shared: (ctx.owners[inbox] || []).length > 1, inbox: inbox, items: [] }; units.push(unitOf[inbox]); }
-    unitOf[inbox].items.push({ q: q, v: v });
+    const key = (v.type === 'daily' ? 'daily|' : '') + inbox;   // the daily email is always an email of its own
+    if (!unitOf[key]) { unitOf[key] = { shared: (ctx.owners[inbox] || []).length > 1, daily: v.type === 'daily', inbox: inbox, items: [] }; units.push(unitOf[key]); }
+    unitOf[key].items.push({ q: q, v: v });
   });
   const adminEmail = getSetting_('ADMIN_EMAIL', '');
   units.forEach(function (u) {
     const need = ccAdmin ? 2 : 1;
+    if (opts.max && tried >= opts.max) {
+      u.items.forEach(function (it) { left++; results.push({ row: it.q._row, patch: { Status: 'Queued', Error: '' } }); });
+      return;
+    }
     if (quota < need || Date.now() - start > 270000) {
       u.items.forEach(function (it) {
         left++;
@@ -286,9 +438,13 @@ function flushQueue_(opts) {
       });
       return;
     }
+    tried++;
     try {
       let mail, label;
-      if (u.shared || u.items.length > 1) {
+      if (u.daily) {
+        mail = buildDailyEmail_(u.inbox, u.items, ctx, test);
+        label = uniqNames_(u.items).join(', ') + ' <' + u.inbox + '>';
+      } else if (u.shared || u.items.length > 1) {
         mail = buildDigestEmail_(u.inbox, u.items, ctx, test, u.shared);
         label = u.shared ? 'shared inbox <' + u.inbox + '> (' + uniqNames_(u.items).join(', ') + ')' : u.items[0].v.emp.Name + ' <' + u.items[0].v.emp.Email + '>';
       } else {
@@ -296,7 +452,7 @@ function flushQueue_(opts) {
         label = u.items[0].v.emp.Name + ' <' + u.items[0].v.emp.Email + '>';
       }
       const to = test ? test.to : u.inbox;
-      const opt = { to: to, subject: (test ? '[TEST → ' + label + '] ' : '') + mail.subject, htmlBody: mail.html, body: mail.text, name: APP.COMPANY + ' · PC Team' };
+      const opt = { to: to, subject: (test ? '[TEST → ' + label + '] ' : '') + mail.subject, htmlBody: mail.html, body: mail.text, name: mail.from || APP.COMPANY + ' · PC Team' };
       opt.inlineImages = { zvlogo: logoBlob_() };   // company logo travels inside the email (cid:zvlogo)
       if (isEmail_(adminEmail)) opt.replyTo = adminEmail;
       if (ccAdmin) opt.cc = adminEmail;
@@ -376,6 +532,13 @@ function api_testEmail(token, empId, kind) {
   const emp = ctx.emps[String(empId)];
   if (!emp) throw new Error('Choose a person.');
   kind = kind || 'DEL_REMIND';
+  if (kind === 'DAILY') {
+    const work = dailyWork_()[String(emPersonId_(emp.EmpID))];
+    if (!work) throw new Error(emp.Name + ' has nothing waiting today — no daily email would be sent.');
+    const m = buildDailyEmail_(String(emp.Email).trim().toLowerCase(), [{ v: { emp: work.emp, work: work } }], ctx, { to: to });
+    MailApp.sendEmail({ to: to, subject: '[TEST → ' + emp.Name + ' <' + emp.Email + '>] ' + m.subject, htmlBody: m.html, body: m.text, name: m.from, inlineImages: { zvlogo: logoBlob_() } });
+    return { to: to, person: emp.Name, subject: m.subject, emailStatus: isEmail_(work.emp.Email) ? 'ok' : 'missing', quota: MailApp.getRemainingDailyQuota() };
+  }
   // the sample is exactly what the morning / Send Reminders run would send: ONE email with all of the person's due tasks
   const type = kind === 'CL_TODAY' ? 'cl' : 'del', limit = addDays_(ctx.today, APP.DELEGATION_REMIND_DAYS);
   let tasks = type === 'cl'
@@ -389,7 +552,7 @@ function api_testEmail(token, empId, kind) {
   const items = tasks.slice(0, 50).map(function (t) { return { q: { Kind: tasks.length > 1 ? nk : kind, EmpID: emp.EmpID, RefID: type === 'cl' ? t['Task ID'] : t.TaskID, Payload: '{}' }, v: { emp: emp, task: t, type: type } }; });
   const inbox = String(emp.Email).trim().toLowerCase();
   const mail = items.length > 1 ? buildDigestEmail_(inbox, items, ctx, { to: to }, false) : buildTaskEmail_(items[0].q, items[0].v, ctx, { to: to });
-  MailApp.sendEmail({ to: to, subject: '[TEST → ' + emp.Name + ' <' + emp.Email + '>] ' + mail.subject, htmlBody: mail.html, body: mail.text, name: APP.COMPANY + ' · PC Team', inlineImages: { zvlogo: logoBlob_() } });
+  MailApp.sendEmail({ to: to, subject: '[TEST → ' + emp.Name + ' <' + emp.Email + '>] ' + mail.subject, htmlBody: mail.html, body: mail.text, name: mail.from || APP.COMPANY + ' · PC Team', inlineImages: { zvlogo: logoBlob_() } });
   const h = emailHealth_(emp, ctx.owners);
   return { to: to, person: emp.Name, subject: mail.subject, emailStatus: h.s, quota: MailApp.getRemainingDailyQuota() };
 }
@@ -436,6 +599,18 @@ function truncate_(s, n) { s = String(s || '').replace(/\s+/g, ' ').trim(); retu
  * Builds the email for ONE queued item from LIVE data.
  * v = {emp, task, type: 'del'|'cl'|'sch'}; test = {to} | null
  */
+/** Who an email is from: Delegation is handled by Novena, the checklists by Shifa. types = ['del', 'cl', ...] */
+const MAIL_OWNER = { del: { name: 'Novena', role: 'Delegation' }, cl: { name: 'Shifa', role: 'Checklist' } };
+function mailOwner_(types) {
+  const del = types.some(function (t) { return t === 'del'; }), cl = types.some(function (t) { return t !== 'del'; });
+  const o = [del ? MAIL_OWNER.del : null, cl ? MAIL_OWNER.cl : null].filter(Boolean);
+  return {
+    from: APP.COMPANY + ' · ' + o.map(function (x) { return x.name + ' (' + x.role + ')'; }).join(' & '),
+    html: o.map(function (x) { return '<b>' + x.name + '</b> · ' + x.role; }).join('<br>'),
+    text: o.map(function (x) { return x.name + ' · ' + x.role; }).join('\n'),
+  };
+}
+
 function buildTaskEmail_(q, v, ctx, test) {
   const F = 'font-family:Roboto,Segoe UI,Helvetica,Arial,sans-serif;';
   const org = APP.COMPANY;
@@ -447,6 +622,7 @@ function buildTaskEmail_(q, v, ctx, test) {
   const due = v.type === 'del' ? ymd_(t.PlannedDate) : v.type === 'cl' ? String(t.DueDay) : '';
   const others = Math.max(0, (ctx.open[String(emp.EmpID)] || 0) - (v.type === 'del' ? 1 : 0));
   const link = empLink_(emp.EmpID);
+  const who = mailOwner_([v.type]);
 
   let subject, label, color, intro, rows = [];
   const row = function (k, val) { rows.push([k, val]); };
@@ -463,7 +639,7 @@ function buildTaskEmail_(q, v, ctx, test) {
     case 'DEL_NUDGE': {
       subject = 'Follow-up: "' + short + '" — ' + (due < ctx.today ? 'pending since ' + fmtShortY_(due) : 'planned ' + fmtShortY_(due));
       label = 'Follow-up'; color = due < ctx.today ? '#C62828' : '#1565C0';
-      intro = 'We are following up on the task below, which is still pending. Kindly complete it at the earliest and mark it as done. If anything is blocking you, please reply to this email.';
+      intro = 'We are following up on the task below, which is still pending. Kindly complete it at the earliest and send the proof to HR, who will mark it as done. If anything is blocking you, please reply to this email.';
       row('Planned date', '<b>' + fmtLong_(due) + '</b>'); row('Status', pill(due));
       break;
     }
@@ -495,12 +671,27 @@ function buildTaskEmail_(q, v, ctx, test) {
       row('Due', '<b>' + fmtLong_(due) + '</b>'); row('Status', pill(due)); row('Frequency', escHtml_(FREQ_LABEL[String(t.Freq).toUpperCase()] || t.Freq || ''));
       break;
     }
+    case 'CL_MOVED':
+      subject = 'Checklist date updated: "' + short + '" — now ' + fmtShortY_(due);
+      label = 'Checklist — date updated'; color = '#6A1B9A';
+      intro = 'Please note the date of the checklist task below. Kindly complete it and mark it as done on or before this date.';
+      row('Due', '<b>' + fmtLong_(due) + '</b>');
+      if (p.oldDue) row('Previous date', '<span style="text-decoration:line-through;color:#9E9E9E">' + fmtShortY_(p.oldDue) + '</span>');
+      break;
+    case 'CL_REVISE': {
+      const r = ruleOf_(t);
+      subject = 'Checklist dates updated: "' + short + '" — ' + describeRule_(r);
+      label = 'Recurring task — dates updated'; color = '#6A1B9A';
+      intro = 'Please note that the dates of the recurring checklist task below have changed.';
+      row('Repeats', escHtml_(describeRule_(r))); row('Next due dates', occurrences_(r, ctx.today, addDays_(ctx.today, 400), ctx.hol).slice(0, 3).map(fmtShortY_).join(', ') || '—');
+      break;
+    }
     case 'CL_ASSIGN': {
       const r = ruleOf_(t);
       const next = occurrences_(r, ctx.today, addDays_(ctx.today, 400), ctx.hol).slice(0, 3);
       subject = 'New checklist task: "' + short + '" — ' + describeRule_(r);
       label = 'New recurring checklist task'; color = '#F57C00';
-      intro = 'A new recurring checklist task has been added for you. You will receive a reminder on every due day.';
+      intro = 'A new recurring checklist task has been added for you.' + (dailyMail_() ? ' It is listed in your morning email on every due day.' : '');
       row('Repeats', escHtml_(describeRule_(r))); row('Next due dates', next.map(fmtShortY_).join(', ') || '—');
       break;
     }
@@ -520,19 +711,19 @@ function buildTaskEmail_(q, v, ctx, test) {
     '<tr><td style="padding:14px 18px 2px;' + F + 'font-size:11px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:' + color + '">' + escHtml_(label) + '</td></tr>' +
     '<tr><td style="padding:2px 18px 10px;' + F + 'font-size:16px;font-weight:500;line-height:1.5;color:#212121">' + escHtml_(taskText).replace(/\n/g, '<br>') + '</td></tr>' +
     '<tr><td style="padding:0 18px 14px"><table role="presentation" cellspacing="0" cellpadding="0">' + rowsHtml + '</table></td></tr></table></td></tr>' +
-    (link ? '<tr><td align="center" style="padding:24px 28px 4px"><a href="' + link + '" style="display:inline-block;background:' + (v.type === 'del' ? '#1976D2' : '#F57C00') + ';color:#ffffff;text-decoration:none;' + F + 'font-size:14px;font-weight:600;letter-spacing:1px;text-transform:uppercase;padding:13px 26px;border-radius:4px">Mark as done</a>' +
-      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:10px">Opens your personal task page — you can attach a screenshot / proof (optional).</div></td></tr>' : '') +
+    (link ? '<tr><td align="center" style="padding:24px 28px 4px"><a href="' + link + '" style="display:inline-block;background:' + (v.type === 'del' ? '#1976D2' : '#F57C00') + ';color:#ffffff;text-decoration:none;' + F + 'font-size:14px;font-weight:600;letter-spacing:1px;text-transform:uppercase;padding:13px 26px;border-radius:4px">' + (v.type === 'del' ? 'Open my tasks' : 'Mark as done') + '</a>' +
+      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:10px">Opens your personal task page — ' + (v.type === 'del' ? 'Delegation tasks are marked done by HR: once it is finished, send the proof to HR.' : 'you can attach a screenshot / proof (optional).') + '</div></td></tr>' : '') +
     (others && v.type === 'del' ? '<tr><td style="padding:14px 28px 0;' + F + 'font-size:13px;color:#616161;text-align:center">You have ' + others + ' other pending task' + (others > 1 ? 's' : '') + ' — all are listed on your task page.</td></tr>' : '') +
-    '<tr><td style="padding:24px 28px 4px;' + F + 'font-size:14px;color:#424242">With regards,<br><b>PC Team</b> · ' + escHtml_(org) + '</td></tr>' +
+    '<tr><td style="padding:24px 28px 4px;' + F + 'font-size:14px;color:#424242">With regards,<br>' + who.html + '<br>PC Team · ' + escHtml_(org) + '</td></tr>' +
     '<tr><td style="padding:16px 28px 22px;' + F + 'font-size:11.5px;line-height:1.6;color:#9E9E9E;border-top:1px solid #EEEEEE">This email is about one task assigned to ' + escHtml_(name) + '. If it has reached you by mistake, please reply and let us know.</td></tr>' +
     '</table></td></tr></table></body></html>';
 
   let text = (test ? '[TEST MODE — not sent to ' + emp.Email + ']\n\n' : '') + 'Dear ' + name + ',\n\n' + intro + '\n\n' + label.toUpperCase() + '\n' + taskText + '\n';
   rows.forEach(function (r) { text += r[0] + ': ' + String(r[1]).replace(/<[^>]+>/g, '') + '\n'; });
-  if (link) text += '\nMark as done: ' + link + '\n';
+  if (link) text += (v.type === 'del' ? '\nOpen my tasks: ' : '\nMark as done: ') + link + '\n';
   if (others && v.type === 'del') text += '\nYou have ' + others + ' other pending task(s) on your task page.\n';
-  text += '\nWith regards,\nPC Team · ' + org;
-  return { subject: subject, html: html, text: text };
+  text += '\nWith regards,\n' + who.text + '\nPC Team · ' + org;
+  return { subject: subject, html: html, text: text, from: who.from };
 }
 
 /** What one queued item is about (label, colour, due date) — used by the combined shared-inbox email. */
@@ -544,10 +735,11 @@ function itemInfo_(q, v, ctx) {
     DEL_REMIND: ['Reminder — due soon', '#E65100'], DEL_NUDGE: ['Follow-up', due && due < ctx.today ? '#C62828' : '#1565C0'],
     DEL_ASSIGN: ['New task', '#1976D2'], DEL_REVISE: ['Planned date revised', '#6A1B9A'],
     CL_TODAY: ['Checklist — due today', '#F57C00'], CL_NUDGE: ['Checklist — reminder', due && due < ctx.today ? '#C62828' : '#F57C00'],
-    CL_ASSIGN: ['New recurring checklist task', '#F57C00'],
+    CL_ASSIGN: ['New recurring checklist task', '#F57C00'], CL_REVISE: ['Recurring task — dates updated', '#6A1B9A'], CL_MOVED: ['Checklist — date updated', '#6A1B9A'],
   }[q.Kind] || ['Task', '#455A64'];
   const extra = q.Kind === 'DEL_REVISE' && p.oldDue ? 'Previous date: ' + fmtShortY_(p.oldDue) + (p.reason ? ' · Reason: ' + p.reason : '') :
-    q.Kind === 'CL_ASSIGN' ? 'Repeats: ' + describeRule_(ruleOf_(t)) : '';
+    q.Kind === 'CL_MOVED' && p.oldDue ? 'Previous date: ' + fmtShortY_(p.oldDue) :
+    q.Kind === 'CL_ASSIGN' || q.Kind === 'CL_REVISE' ? 'Repeats: ' + describeRule_(ruleOf_(t)) : '';
   return { label: L[0], color: L[1], due: due, task: t.Task, extra: extra, module: v.type === 'del' ? 'Delegation' : 'PC Checklist' };
 }
 
@@ -571,6 +763,7 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
   });
   const n = all.length;
   const isDel = all.every(function (x) { return x.it.v.type === 'del'; }), isCl = all.every(function (x) { return x.it.v.type !== 'del'; });
+  const sender = mailOwner_(all.map(function (x) { return x.it.v.type; }));
   const brand = isCl ? '#F57C00' : '#1976D2', brandDark = isCl ? '#E65100' : '#0D47A1', brandLight = isCl ? '#FFF3E0' : '#E3F2FD';
   const today = ctx.today;
   const over = all.filter(function (x) { return x.inf.due && x.inf.due < today; }).length;
@@ -590,7 +783,7 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
   const intro = onlyNew
     ? 'We hope you are doing well. The following ' + (n > 1 ? 'tasks have' : 'task has') + ' been assigned to you. We request you to kindly plan ' + (n > 1 ? 'them' : 'it') + ' so that ' + (n > 1 ? 'each is' : 'it is') + ' completed on or before the date mentioned.'
     : reminder
-      ? 'We hope you are doing well. This is a gentle reminder regarding the following ' + (n > 1 ? plural(n, 'task') + ', which are' : 'task, which is') + ' still pending. We kindly request you to complete ' + (n > 1 ? 'them' : 'it') + (over || dueToday ? ' at the earliest' + (over ? ', starting with the overdue ' + (over > 1 ? 'ones' : 'one') : '') : ' on or before ' + (n > 1 ? 'their dates' : 'the date mentioned')) + ', and mark ' + (n > 1 ? 'them' : 'it') + ' as done.'
+      ? 'We hope you are doing well. This is a gentle reminder regarding the following ' + (n > 1 ? plural(n, 'task') + ', which are' : 'task, which is') + ' still pending. We kindly request you to complete ' + (n > 1 ? 'them' : 'it') + (over || dueToday ? ' at the earliest' + (over ? ', starting with the overdue ' + (over > 1 ? 'ones' : 'one') : '') : ' on or before ' + (n > 1 ? 'their dates' : 'the date mentioned')) + (isDel ? ', and send the proof to HR, who will mark ' + (n > 1 ? 'them' : 'it') + ' as done.' : ', and mark ' + (n > 1 ? 'them' : 'it') + ' as done.')
       : 'We hope you are doing well. Please find below the latest update on your ' + (n > 1 ? 'tasks' : 'task') + '.';
   const sharedNote = shared ? ' As this email address is shared, each task is listed under the name of the person responsible — kindly act only on the tasks under your own name.' : '';
 
@@ -630,8 +823,8 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
         '<div style="' + F + 'font-size:15px;font-weight:700;color:' + brandDark + ';border-bottom:2px solid ' + brandLight + ';padding-bottom:6px;margin-bottom:10px">For ' + escHtml_(p.name) + ' <span style="font-weight:400;color:#757575;font-size:13px">· ' + plural(p.list.length, 'task') + '</span></div>' +
         table(p.list) + button(p.emp, p.name + ' — open my tasks') + otherNote(p.emp, p.list) + '</td></tr>';
     }).join('')
-    : '<tr><td style="padding:16px 28px 0">' + table(all) + button(people[0].emp, reminder ? 'Open my tasks · mark as done' : 'Open my tasks') +
-      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:8px">Opens your personal task page — mark each task as done there (attaching proof is optional).</div>' + otherNote(people[0].emp, all) + '</td></tr>';
+    : '<tr><td style="padding:16px 28px 0">' + table(all) + button(people[0].emp, reminder && !isDel ? 'Open my tasks · mark as done' : 'Open my tasks') +
+      '<div style="' + F + 'font-size:12px;color:#9E9E9E;margin-top:8px">Opens your personal task page — ' + (isDel ? 'Delegation tasks are marked done by HR: once a task is finished, send the proof to HR.' : isCl ? 'mark each task as done there (attaching proof is optional).' : 'mark checklist tasks as done there (proof optional); Delegation tasks are marked done by HR once you send the proof.') + '</div>' + otherNote(people[0].emp, all) + '</td></tr>';
 
   const who = shared ? andJoin(names) : names[0];
   const banner = test ? '<tr><td style="background:#FFF4E5;padding:10px 28px;' + F + 'font-size:12.5px;color:#663C00;border-bottom:1px solid #FFE0B2">🧪 <b>TEST MODE</b> — this email was NOT sent to ' + escHtml_(shared ? 'the shared inbox' : who) + ' (' + escHtml_(inbox) + '). It was delivered only to ' + escHtml_(test.to) + '.</td></tr>' : '';
@@ -643,7 +836,7 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
     '<tr><td style="padding:26px 28px 4px;' + F + 'font-size:16px;color:#212121">Dear <b>' + escHtml_(who) + '</b>,</td></tr>' +
     '<tr><td style="padding:6px 28px 10px;' + F + 'font-size:14px;line-height:1.7;color:#424242">' + escHtml_(intro + sharedNote) + '</td></tr>' +
     summary + body +
-    '<tr><td style="padding:26px 28px 4px;' + F + 'font-size:14px;line-height:1.6;color:#424242">Thank you for your cooperation and continued support.<br><br>Warm regards,<br><b>PC Team</b><br><span style="color:#757575">' + escHtml_(org) + '</span></td></tr>' +
+    '<tr><td style="padding:26px 28px 4px;' + F + 'font-size:14px;line-height:1.6;color:#424242">Thank you for your cooperation and continued support.<br><br>Warm regards,<br>' + sender.html + '<br><span style="color:#757575">PC Team · ' + escHtml_(org) + '</span></td></tr>' +
     '<tr><td style="padding:16px 28px 22px;' + F + 'font-size:11.5px;line-height:1.6;color:#9E9E9E;border-top:1px solid #EEEEEE;margin-top:14px">' +
     (shared ? 'This inbox (' + escHtml_(inbox) + ') is used by ' + escHtml_(andJoin(names)) + '. ' : 'This email lists only the tasks assigned to ' + escHtml_(who) + '. ') +
     'If something here is not correct, or has reached you by mistake, simply reply to this email and we will fix it.</td></tr>' +
@@ -656,10 +849,10 @@ function buildDigestEmail_(inbox, items, ctx, test, shared) {
     if (shared) text += '\nFOR ' + p.name.toUpperCase() + '\n'; else text += '\n';
     p.list.forEach(function (x) { text += line(x); });
     const link = empLink_(p.emp.EmpID);
-    if (link) text += (shared ? '  Open my tasks: ' : '\nOpen my tasks / mark as done: ') + link + '\n';
+    if (link) text += (shared ? '  Open my tasks: ' : isDel ? '\nOpen my tasks: ' : '\nOpen my tasks / mark as done: ') + link + '\n';
   });
-  text += '\nThank you for your cooperation and continued support.\n\nWarm regards,\nPC Team\n' + org;
-  return { subject: subject, html: html, text: text };
+  text += '\nThank you for your cooperation and continued support.\n\nWarm regards,\n' + sender.text + '\nPC Team · ' + org;
+  return { subject: subject, html: html, text: text, from: sender.from };
 }
 
 /** Planned time of a checklist item, 12-hour (Office 11:30 PM, Factory 10:59 PM). */

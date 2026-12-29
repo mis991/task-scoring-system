@@ -6,6 +6,7 @@
  *   Pending ──Revise─► Week Shifted  +  NEW row "Pending" with the new date (RevisionNo + 1)
  *   Pending/Completed ──Delete─► Cancelled (ignored by scoring; PrevStatus + reason kept → Restore)
  *   Completed ──Reopen─► Pending            (admin correction)
+ *   Pending ──Hold─► On Hold ──Resume─► Pending (new planned date)   (genuine issue: out of the EM Score, no emails while held)
  * Completed / shifted / cancelled tasks disappear from all pending screens automatically,
  * but stay in the sheet forever for scoring and audit.
  */
@@ -19,6 +20,7 @@ function delToClient_(t) {
     completed: stamp_(t.CompletedAt), completedBy: t.CompletedBy || '', onTime: t.OnTime || '',
     delay: t.DelayDays === '' ? '' : Number(t.DelayDays), proof: t.ProofURL || '', remarks: t.Remarks || '',
     deleted: stamp_(t.DeletedAt), deletedReason: t.DeletedReason || '', prevStatus: t.PrevStatus || '',
+    held: stamp_(t.HeldAt), holdReason: t.HoldReason || '',
     old: t.OldName ? { name: t.OldName, first: ymd_(t.FirstDate), r1: ymd_(t.Revision1), r2: ymd_(t.Revision2), total: String(t.TotalRevisions === '' || t.TotalRevisions == null ? '' : t.TotalRevisions) } : null,
   };
 }
@@ -147,7 +149,7 @@ function api_editDelegation(token, f) {
     const row = findRow_(SHEET.DEL, f.taskId);
     if (!row) throw new Error('Task not found.');
     const t = getObj_(SHEET.DEL, row);
-    if (t.Status !== 'Pending' && t.Status !== 'Completed') throw new Error('This task is ' + t.Status + ' — it cannot be edited' + (t.Status === 'Cancelled' ? ' (restore it first).' : '.'));
+    if (t.Status !== 'Pending' && t.Status !== 'Completed') throw new Error('This task is ' + t.Status + ' — it cannot be edited' + (t.Status === 'Cancelled' ? ' (restore it first).' : t.Status === 'On Hold' ? ' (resume it first).' : '.'));
     const done = t.Status === 'Completed';
     const task = String(f.task || '').trim();
     if (!task) throw new Error('Task description is required.');
@@ -208,6 +210,54 @@ function api_reopenDelegation(token, taskId) {
 }
 
 /**
+ * Hold = Status "On Hold" (HR, for a genuine issue). While held the task is NOT in the EM Score (any week),
+ * gets no reminder emails and cannot be marked done; it shows in its own "On Hold" list. A reason is required.
+ */
+function api_holdDelegation(token, taskIds, reason) {
+  requireAdmin_(token);
+  const ids = (Array.isArray(taskIds) ? taskIds : [taskIds]).map(String).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+  if (!ids.length) throw new Error('No task selected.');
+  if (ids.length > 500) throw new Error('Maximum 500 tasks at once.');
+  reason = String(reason || '').trim().slice(0, 300);
+  if (reason.length < 3) throw new Error('Please write why the task is put on hold.');
+  return withLock_(function () {
+    const rows = {};
+    readAll_(SHEET.DEL).forEach(function (t) { rows[String(t.TaskID)] = t; });
+    ids.forEach(function (id) {
+      const t = rows[id];
+      if (!t) throw new Error('Task ' + id + ' not found.');
+      if (t.Status !== 'Pending') throw new Error('"' + String(t.Task).slice(0, 40) + '" is ' + t.Status + ' — only pending tasks can be put on hold.');
+    });
+    const now = new Date();
+    ids.forEach(function (id) { updateObj_(SHEET.DEL, rows[id]._row, { Status: 'On Hold', HeldAt: now, HoldReason: reason }); });
+    log_('App', 'DEL_HOLD', ids.slice(0, 20).join(','), ids.length + ' task(s) · ' + reason);
+    return { held: ids.length };
+  });
+}
+
+/** Resume = back to Pending with a planned date from today on (the doer gets an email with the date). f = { taskId, newDate } */
+function api_resumeDelegation(token, f) {
+  requireAdmin_(token);
+  return withLock_(function () {
+    const row = findRow_(SHEET.DEL, f.taskId);
+    if (!row) throw new Error('Task not found.');
+    const t = getObj_(SHEET.DEL, row);
+    if (t.Status !== 'On Hold') throw new Error('This task is not on hold (it is ' + t.Status + ').');
+    const newYmd = String(f.newDate || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newYmd)) throw new Error('Choose the new planned date.');
+    if (newYmd < todayYmd_()) throw new Error('Planned date cannot be in the past.');
+    const emp = getEmployee_(t.EmpID);
+    if (!emp || !isActive_(emp)) throw new Error((t.Name || 'This person') + ' is inactive — move the task to someone else first.');
+    const note = 'On hold ' + ymd_(t.HeldAt) + ' → ' + todayYmd_() + (t.HoldReason ? ': ' + t.HoldReason : '');
+    updateObj_(SHEET.DEL, row, { Status: 'Pending', PlannedDate: parseYmd_(newYmd), HeldAt: '', HoldReason: '', ReminderSentAt: '',
+      Remarks: (t.Remarks ? t.Remarks + ' | ' : '') + note });
+    if (autoMail_() && isEmail_(emp.Email)) enqueue_([{ emp: emp, kind: 'DEL_ASSIGN', ref: t.TaskID, payload: { task: t.Task, due: newYmd } }]);
+    log_('App', 'DEL_RESUME', t.TaskID, note + ' · due ' + newYmd);
+    return delToClient_(getObj_(SHEET.DEL, row));
+  });
+}
+
+/**
  * Delete = Status "Cancelled" (kept in the sheet for audit, removed from every list and from the EM Score).
  * Pending or Completed tasks; a completed or overdue task needs a reason (it changes the score). Restore puts it back exactly.
  */
@@ -225,8 +275,8 @@ function api_deleteDelegation(token, taskIds, reason) {
     ids.forEach(function (id) {
       const t = rows[id];
       if (!t) throw new Error('Task ' + id + ' not found.');
-      if (t.Status !== 'Pending' && t.Status !== 'Completed') throw new Error('"' + String(t.Task).slice(0, 40) + '" is ' + t.Status + ' — only pending or completed tasks can be deleted.');
-      if ((t.Status === 'Completed' || ymd_(t.PlannedDate) < todayYmd_()) && reason.length < 3) throw new Error('Please write a reason — deleting a completed or overdue task changes the EM Score.');
+      if (t.Status !== 'Pending' && t.Status !== 'Completed' && t.Status !== 'On Hold') throw new Error('"' + String(t.Task).slice(0, 40) + '" is ' + t.Status + ' — only pending, on-hold or completed tasks can be deleted.');
+      if ((t.Status === 'Completed' || (t.Status === 'Pending' && ymd_(t.PlannedDate) < todayYmd_())) && reason.length < 3) throw new Error('Please write a reason — deleting a completed or overdue task changes the EM Score.');
     });
     ids.forEach(function (id) {
       const t = rows[id];
@@ -245,9 +295,9 @@ function api_restoreDelegation(token, taskId) {
     if (!row) throw new Error('Task not found.');
     const t = getObj_(SHEET.DEL, row);
     if (t.Status !== 'Cancelled') throw new Error('Only deleted tasks can be restored.');
-    const back = t.PrevStatus === 'Completed' ? 'Completed' : 'Pending';
+    const back = t.PrevStatus === 'Completed' ? 'Completed' : t.PrevStatus === 'On Hold' ? 'On Hold' : 'Pending';
     const emp = getEmployee_(t.EmpID);
-    if (back === 'Pending' && (!emp || !isActive_(emp))) throw new Error((t.Name || 'This person') + ' is inactive — activate them first, or restore and then change the doer.');
+    if (back !== 'Completed' && (!emp || !isActive_(emp))) throw new Error((t.Name || 'This person') + ' is inactive — activate them first, or restore and then change the doer.');
     updateObj_(SHEET.DEL, row, { Status: back, PrevStatus: '', DeletedAt: '', DeletedReason: '', Remarks: (t.Remarks ? t.Remarks + ' | ' : '') + 'Restored ' + stamp_(new Date()) });
     log_('App', 'DEL_RESTORE', taskId, back);
     return { status: back };
@@ -300,4 +350,25 @@ function saveProof_(proof, prefix, personName) {
   const fileName = prefix + '_' + safeName + '_' + Utilities.formatDate(new Date(), APP.TZ, 'yyyyMMdd_HHmmss') + '.' + ext;
   const folder = DriveApp.getFolderById(ensureProofFolder_());
   return folder.createFile(Utilities.newBlob(bytes, mime, fileName));
+}
+
+
+/** Every attached proof (all time) of Delegation ('del') or Checklist ('cl') tasks, newest first — the "Proofs" button (HR / Director). */
+function api_proofList(token, type) {
+  requireAdmin_(token);
+  const out = [];
+  if (type === 'cl') {
+    readAll_(SHEET.CL).forEach(function (c) {
+      if (!c.ProofURL) return;
+      out.push({ id: String(c['Task ID']), empId: String(c.EmpID), name: c.Name, task: c.Task, due: String(c.DueDay || ymd_(c.Planned)), done: stamp_(c.Actual),
+        onTime: c.OnTime || '', by: c.CompletedBy || '', proof: c.ProofURL, remarks: c.Remarks || '', status: c.Status, co: /^A[OF]-/.test(String(c['Task ID'])) ? 'ALCO' : 'ZV' });
+    });
+  } else {
+    readAll_(SHEET.DEL).forEach(function (t) {
+      if (!t.ProofURL) return;
+      out.push({ id: String(t.TaskID), empId: String(t.EmpID), name: t.Name, task: t.Task, due: ymd_(t.PlannedDate), done: stamp_(t.CompletedAt),
+        onTime: t.OnTime || '', by: t.CompletedBy || '', proof: t.ProofURL, remarks: t.Remarks || '', status: t.Status });
+    });
+  }
+  return out.sort(function (a, b) { return a.done < b.done ? 1 : a.done > b.done ? -1 : 0; });
 }
