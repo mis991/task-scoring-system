@@ -755,6 +755,34 @@ t('weekly off: Office Sunday, Factory (ZV / ALCO) Friday — task dates and the 
   assert.deepStrictEqual(cnt(r.row('ID-O').sys.cl), [1, 0, 0]);
 });
 
+t('Factory Friday off counts for every system, not only the checklist (29 Dec 2026)', () => {
+  const emps = [{ EmpID: 'ID-F', Name: 'F', Location: 'Factory' }, { EmpID: 'ID-O', Name: 'O', Location: 'Office' }];   // Fri 27 Nov, Sat 28 Nov
+  const both = f => ['ID-F', 'ID-O'].flatMap(id => ['2026-11-27', '2026-11-28'].map(d => f(id, d)));
+  const r = run('last', { emps, fms: both((id, d) => fms('pms', id, d + ' 12:00', '')), del: both((id, d) => del(id, d, '')) });
+  const n = id => { const x = r.row(id); return [x.sys.pms.assigned, x.sys.del.assigned]; };
+  assert.deepStrictEqual([n('ID-F'), n('ID-O')], [[1, 1], [2, 2]]);
+});
+
+t('people marked as left are not in the EM Score; active again = back; two companies = per record (29 Dec 2026)', () => {
+  const ids = (emps, merged) => plain(C.emCompute_('last', { today: '2026-12-02', merged, data: { cl: [], del: [], adj: [], fms: [], emps: emps.map(x => ({ EmpID: x[0], Name: x[0], Location: 'Office', Active: x[1] })) } }).rows.map(r => r.empId));
+  assert.ok(!ids([['ID-900', false]]).includes('ID-900'));
+  assert.ok(ids([['ID-900', true]]).includes('ID-900'));
+  let a = ids([['ID-49', true], ['ID-75', false]]); assert.deepStrictEqual([a.includes('ID-49'), a.includes('ID-75')], [true, false]);
+  a = ids([['ID-49', false], ['ID-75', true]]); assert.deepStrictEqual([a.includes('ID-49'), a.includes('ID-75')], [false, true]);
+  assert.ok(ids([['ID-49', false], ['ID-75', true]], true).includes('ID-49'));   // combined score: still here through the other record
+  assert.ok(!ids([['ID-49', false], ['ID-75', false]], true).includes('ID-49'));
+  assert.ok(ids([['ID-66', false]]).includes('ID-25'));                          // D2C row without its own record: untouched
+});
+
+t('the page behind the email link shows both records of a person, like the email (29 Dec 2026)', () => {
+  const save = [C.verifyEmp_, C.readAll_]; const seen = {};
+  C.verifyEmp_ = id => ({ EmpID: id, Name: 'S', Active: true });
+  C.readAll_ = sh => ['ID-49', 'ID-75', 'ID-1'].map(id => sh === 'Delegation' ? del(id, '2026-12-02', '') : cl(id, '2026-12-02', '')).filter(() => sh === 'Delegation' || sh === 'Checklist');
+  try { ['ID-49', 'ID-75', 'ID-1'].forEach(id => { const d = C.api_emp_get(id, 'k'); seen[id] = [d.delegation.length, d.checklist.length]; }); }
+  finally { [C.verifyEmp_, C.readAll_] = save; }
+  assert.deepStrictEqual(seen, { 'ID-49': [2, 2], 'ID-75': [2, 2], 'ID-1': [1, 1] });
+});
+
 t('On Hold (14 Dec 2026): a held Delegation task is not in the EM Score, even overdue; resumed = counted again', () => {
   const held = Object.assign(del('ID-1', '2026-11-24', ''), { Status: 'On Hold' });
   const r = run('last', { del: [del('ID-1', '2026-11-24', '2026-11-24 10:00'), held] });

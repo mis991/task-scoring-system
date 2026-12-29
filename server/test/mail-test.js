@@ -122,6 +122,35 @@ t('test mode: the daily email goes only to the test inbox', () => {
   const r = C.api_testEmail('', 'T-1', 'DAILY'); assert.strictEqual(r.to, 'test@x.test'); assert.strictEqual(box.length, 1);
 });
 
-console.log('Automatic emails: all ' + n + ' tests passed');
-store.db && store.db.close && store.db.close();
-try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* Windows may still hold the file */ }
+/* ---------- "Send score mail to all employees" (server/score-mail.js) ---------- */
+(async () => {
+  const { scoreMail } = require('../score-mail');
+  const T = async (name, fn) => { box = []; await fn(); n++; console.log('ok', n, name); };
+  set('TEST_MODE', 'off'); quota = 400;
+  const run = async (fn, args) => C[fn](...args), period = async key => C.api_emScore(null, key);
+  const mk = o => scoreMail(Object.assign({ run, period, remaining: () => quota, log: () => {}, pause: 0 }, o));
+  await T('score mail to all: everyone with a score, own score only, no address = listed but not sent, sent today = marked', async () => {
+    const s = mk(), i = await s.info('last'), who = i.people.map(p => p.empId);
+    assert.ok(i.people.length >= 3 && i.people.every(p => typeof p.final === 'number') && !who.includes('T-5'));   // T-5 left
+    assert.ok(i.people.every(p => !p.sentToday)); assert.strictEqual(i.people.find(p => p.empId === 'T-3') ? i.people.find(p => p.empId === 'T-3').email : '', '');
+    const ok = i.people.filter(p => p.email);
+    await s.start('last', who.concat('NOBODY'), 'Tester'); await assert.rejects(s.start('last', who, 'Tester'), /already being sent/);
+    await s.finished();
+    assert.deepStrictEqual([s.status().running, s.status().sent, s.status().failed.length], [false, ok.length, 0]);
+    assert.deepStrictEqual(box.map(m => m.to).sort(), [...ok.map(p => p.email)].sort());
+    box.forEach(m => assert.match(m.subject, /^Your EM Score — Last Week/));
+    const again = await s.info('last'); assert.ok(again.people.filter(p => p.email).every(p => p.sentToday));
+    assert.ok((await s.info('month')).people.every(p => !p.sentToday));   // another period is another email
+  });
+  await T('score mail to all: only the ticked ones; one failure does not stop the rest; the daily limit does', async () => {
+    const s = mk(), ok = (await s.info('last')).people.filter(p => p.email);
+    await assert.rejects(s.start('last', [], 'Tester'), /at least one/); await assert.rejects(s.start('bad', ['T-1'], 'x'));
+    await s.start('last', [ok[0].empId], 'Tester'); await s.finished(); assert.deepStrictEqual(box.map(m => m.to), [ok[0].email]); box = [];
+    failFor = ok[0].email; await s.start('last', ok.map(p => p.empId), 'Tester'); await s.finished(); failFor = '';
+    assert.strictEqual(s.status().failed.length, ok.filter(p => p.email === ok[0].email).length); assert.strictEqual(s.status().sent + s.status().failed.length, ok.length); box = [];
+    quota = 1; await s.start('last', ok.map(p => p.empId), 'Tester'); await s.finished(); assert.strictEqual(box.length, 1); assert.match(s.status().stopped, /limit/); quota = 400;
+  });
+  console.log('Automatic emails: all ' + n + ' tests passed');
+  store.db && store.db.close && store.db.close();
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* Windows may still hold the file */ }
+})().catch(e => { console.error(e); process.exit(1); });

@@ -15,8 +15,10 @@ function api_emp_get(empId, key) {
   const e = verifyEmp_(empId, key);
   const today = todayYmd_();
   const recentCut = addDays_(today, -14);
-  const del = readAll_(SHEET.DEL).filter(function (t) { return String(t.EmpID) === String(e.EmpID); });
-  const cl = readAll_(SHEET.CL).filter(function (c) { return String(c.EmpID) === String(e.EmpID); });
+  // both records of a person (ZV + ALCO), like the emails and the signed-in workspace (29 Dec 2026)
+  const mine = function (x) { return samePerson_(x.EmpID, e.EmpID); };
+  const del = readAll_(SHEET.DEL).filter(mine);
+  const cl = readAll_(SHEET.CL).filter(mine);
   return {
     today: today,
     org: getSetting_('ORG_NAME', APP.ORG),

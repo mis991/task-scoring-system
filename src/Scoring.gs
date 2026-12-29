@@ -3,7 +3,8 @@
  * --------------------------------------------------------------------
  *   per person, per period, per system (PC Checklist · D2C FMS · Hiring & Induction · Firing FMS · Sales / Purchase Rejection FMS · Delegation):
  *     Assigned   = planned inside the period on a working day: Office Monday–Saturday (nothing planned on a Sunday counts),
- *                  Factory (ZV / ALCO, off on Friday) Monday–Sunday — Last Week runs to Sunday for Factory
+ *                  Factory (ZV / ALCO, off on Friday) Monday–Sunday — Last Week runs to Sunday for Factory;
+ *                  nothing planned on its Friday counts, in every system (Checklist, FMS, Delegation — 29 Dec 2026)
  *                  Last Week: Monday 00:00 … before Sunday 00:00 · Last Month: 1st … last day
  *                  This Week / This Month: up to today — a task due today counts once it is done
  *     Completed  = of those, done before the period cut (Last Week: before Sunday 00:00)
@@ -118,6 +119,18 @@ function emPersonId_(id) { id = String(id); return EM_SAME_PERSON[id] || id; }  
 // plus the person's combined score (x.overall) — decided 11 Dec 2026. The other EM_SAME_PERSON entries are true duplicates: one row.
 const EM_SPLIT_CO = ['ID-36', 'ID-37', 'ID-38', 'ID-39', 'ID-40', 'ID-70', 'ID-71', 'ID-72', 'ID-73', 'ID-74', 'ID-75', 'ID-76', 'ID-81', 'ID-83'];
 function emRowId_(id, merged) { id = String(id); return !merged && EM_SPLIT_CO.indexOf(id) >= 0 ? id : emPersonId_(id); }
+/**
+ * People marked as left (Employees → inactive) have no EM row and are not in the average (29 Dec 2026); activated again = back, with all their history.
+ * One row per company: that record decides. Otherwise the person is gone only when every record they have is inactive.
+ * A row without an Employees record of its own (D2C: ID-25 / ID-26) is not judged here.
+ */
+function emLeft_(id, byId, merged) {
+  const off = function (e) { return e.Active !== undefined && e.Active !== '' && !isActive_(e); };
+  const own = byId[id];
+  if (!own || !off(own)) return false;
+  if (!merged && EM_SPLIT_CO.indexOf(String(id)) >= 0) return true;
+  return !personIds_(id).some(function (x) { return byId[x] && !off(byId[x]) && (merged || EM_SPLIT_CO.indexOf(x) < 0); });
+}
 function emSkipRow_(id, merged) { id = String(id); return !!EM_SAME_PERSON[id] && (merged || EM_SPLIT_CO.indexOf(id) < 0); }
 
 const emKey_ = function (s) { return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim(); };
@@ -537,13 +550,13 @@ function emCompute_(key, opts) {
   const clAlco = function (c) { return /^A[OF]-/.test(String(c['Task ID'])) || /^ALCO-/.test(String(c.ScheduleID || '')) || !!(c.ScheduleID && alcoSch[c.ScheduleID]); };
   const take = function (sys, empId, due, plannedAt, doneAt, task, ref, shifted, alco) {
     // Weekly off: Office (ZV / ALCO) Sunday — nothing planned on a Sunday counts. Factory (ZV / ALCO) works Sunday (off Friday):
-    // its Sunday tasks count, and Last Week runs Monday–Sunday for it.
+    // its Sunday tasks count, its Friday ones do not, and Last Week runs Monday–Sunday for it.
     let rowId = emRowId_(empId, merged);
     if (sys === 'cl' && coRec[emPersonId_(empId)]) rowId = coRec[emPersonId_(empId)][alco ? 'alco' : 'zv'] || rowId;   // ZV task → ZV record, ALCO task → ALCO record
     const factory = /factory/i.test(empLoc[rowId] || empLoc[String(empId)] || '');
     const cut = factory && P.cutFactory ? P.cutFactory : P.cut;
     if (!due || due < P.from || due >= cut) return;
-    if (!factory && isoWeekday_(due) === 7) return;
+    if (isoWeekday_(due) === (factory ? 5 : 7)) return;
     const doneYmd = doneAt ? ymd_(doneAt) : '';
     const isDone = !!doneYmd && doneYmd < cut;
     if (due >= today && !isDone) return;           // due today / later and not done yet → not counted yet
@@ -650,14 +663,14 @@ function emCompute_(key, opts) {
   };
   const renamed = opts.renamed || emNameEdited_();   // names corrected in the app replace the Master doer name
   EM_MASTER.forEach(function (m) {
-    if (removedEmployee_(m[0]) || emSkipRow_(m[0], merged)) return;
+    if (removedEmployee_(m[0]) || emSkipRow_(m[0], merged) || emLeft_(m[0], byId, merged)) return;
     seen[m[0]] = 1;
     const e = byId[m[0]];
     rows.push(make(m[0], renamed[m[0]] && e && e.Name ? e.Name : m[1], (e && e.Location) || m[2], true));
   });
   emps.forEach(function (e) {
     const id = String(e.EmpID);
-    if (removedEmployee_(id) || seen[id] || emSkipRow_(id, merged)) return;
+    if (removedEmployee_(id) || seen[id] || emSkipRow_(id, merged) || emLeft_(id, byId, merged)) return;
     seen[id] = 1;
     rows.push(make(id, e.Name, e.Location || 'Office', false));
   });
@@ -1274,6 +1287,26 @@ function emScoreMail_(P, x, opts) {
   if (row.Status !== 'Sent') throw new Error('Email not sent: ' + row.Error);
   out.sent = true; out.to = row.Email; out.log = emScoreMailLog_(x.empId);
   return out;
+}
+
+/** "Send score mail to all employees": everyone with a score in this period → { people: [{ empId, name, location, final, email, sentToday, skip }], testTo }.
+ *  email '' = no valid address · sentToday = already got this period's score today · skip = director left out of the automatic emails (not ticked at first). */
+function emScoreMailAllInfo_(P, rows) {
+  const today = todayYmd_(), got = {}, test = testMode_(), skip = DAILY_SKIP;
+  let log = [];
+  try { log = readAll_(SHEET.SCOREMAIL); } catch (e) { log = []; }
+  log.forEach(function (r) {
+    if (r.Status === 'Sent' && r.Period === P.title && (ymd_(r.PeriodFrom) || String(r.PeriodFrom)) === P.from && r.SentAt instanceof Date && ymd_(r.SentAt) === today) got[String(r.EmpID)] = true;
+  });
+  const emps = {};
+  getEmployees_().forEach(function (e) { emps[String(e.EmpID)] = e; });
+  return {
+    testTo: test ? test.to : '',
+    people: rows.filter(function (x) { return emNum_(x.final); }).map(function (x) {
+      const e = emps[String(x.empId)] || emps[String(emPersonId_(x.empId))];
+      return { empId: String(x.empId), name: x.name, location: x.location || '', final: x.final, email: e && isEmail_(e.Email) ? String(e.Email).trim() : '', sentToday: !!got[String(x.empId)], skip: skip.indexOf(String(emPersonId_(x.empId))) >= 0 };
+    }).sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); }),
+  };
 }
 
 /** Score emails sent to a person (newest first). */

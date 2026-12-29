@@ -363,6 +363,7 @@ const ACTIONS = {
   emEdit: id => openEmEdit(id),
   emMail: id => openEmMail(id),
   emDir: () => openEmDirector(),
+  emAll: (id, btn) => quiet(busy(btn, openEmAll)),
   proofs: (type, btn) => quiet(busy(btn, async () => openProofs(type, await api('api_proofList', type)))),
   emDel: (id, btn) => quiet(busy(btn, () => openLeaving(id, 'delete'))),
   sendRem: (id, btn) => sendReminders(btn),
@@ -741,7 +742,7 @@ async function openLeaving(id, mode) {
   const open = w.del + w.cl + w.sch;
   const people = (S.data.employees || []).filter(x => x.Active !== false && String(x.EmpID) !== String(id)).sort((a, b) => String(a.Name).localeCompare(String(b.Name)));
   const ov = modal(mHead((del ? 'Delete ' : 'Remove ') + esc(name) + (del ? ' permanently' : ''), esc(id)) + `<div class="mdl-b form">
-    <div>${del ? `<b>${esc(name)}</b> is removed from the EM Score, Employees and every list <b>for good</b>.` : `<b>${esc(name)}</b> is set to <b>inactive</b>: no new tasks, no emails. You can activate them again with Edit.`} Their <b>completed</b> tasks stay as history with their name.</div>
+    <div>${del ? `<b>${esc(name)}</b> is removed from the EM Score, Employees and every list <b>for good</b>.` : `<b>${esc(name)}</b> is set to <b>inactive</b>: no new tasks, no emails, not in the EM Score. You can activate them again with Edit.`} Their <b>completed</b> tasks stay as history with their name.</div>
     ${open ? `<div class="cthint warn" style="margin-top:12px"><div><b>Open tasks that will be transferred:</b> ${w.del} pending Delegation task(s) · ${w.cl} pending checklist item(s) · ${w.sch} recurring checklist task(s)${w.sch !== w.schActive ? ` (${w.sch - w.schActive} paused)` : ''}.</div></div>
       <div class="field" style="margin-top:12px"><label>Transfer all open tasks to *</label><select class="inp" id="lvTo" autofocus><option value="">— choose who takes over —</option>${people.map(p => `<option value="${esc(p.EmpID)}">${esc(p.Name)} · ${esc(p.EmpID)}${p.Location ? ' · ' + esc(EM_LOC_LABEL[p.Location] || p.Location) : ''}</option>`).join('')}</select>
         <div class="help">They keep the same due dates. Overdue ones count in the new person's EM Score from now on.</div></div>`
@@ -1585,7 +1586,7 @@ function emView(key) {
       el.innerHTML = `
       <div class="card score-board" data-reference="${!!r.reference}">
         <div class="score-heading"><div><h2>${esc(P.title)} <span>EM Score</span></h2><small>${dmy(P.from)} – ${dmy(P.to)}</small></div>
-        <div class="score-metrics"><span>Average <b>${scChip(avg === 'N/A' ? avg : Math.round(avg * 100) / 100,true)}</b></span><span>Perfect <b>${best}</b></span><span>Below −50% <b>${weak}</b></span>${prBtn('data-act="prEm"')}<button class="btn o" data-act="emDir" title="Email the scores of the employees you tick to the Director">${ic('mail', 'sm')} Mail to Director</button></div>
+        <div class="score-metrics"><span>Average <b>${scChip(avg === 'N/A' ? avg : Math.round(avg * 100) / 100,true)}</b></span><span>Perfect <b>${best}</b></span><span>Below −50% <b>${weak}</b></span>${prBtn('data-act="prEm"')}<button class="btn o" data-act="emDir" title="Email the scores of the employees you tick to the Director">${ic('mail', 'sm')} Mail to Director</button><button class="btn o" data-act="emAll" title="Every employee gets their own score of this period by email">${ic('send', 'sm')} Send score mail to all employees</button></div>
         <details class="score-options"><summary>Score details &amp; tools${r.live && r.live.error ? ' · Sync warning' : ''}</summary><div class="score-panel">
         <div class="btns">${r.live && r.live.url ? `<a class="btn o" href="${esc(r.live.url)}" target="_blank" rel="noopener" title="${r.live.error ? esc(r.live.error) : 'Live sheet in Drive' + (r.live.at ? ' · synced ' + esc(r.live.at) : '')}">${ic('file', 'sm')} Live sheet${r.live.error ? ' ⚠' : ''}</a>` : ''}<a class="btn ghost" href="${esc(r.sheetUrl)}" target="_blank" rel="noopener">Database</a><button class="btn o" data-act="emDownload" data-id="${esc(key)}" title="Excel file: score, per system, every task, corrections">${ic('download', 'sm')} Download Excel</button><button class="btn c" data-act="emWrite">${ic('refresh', 'sm')} Update sheet now</button></div>
         ${r.live && r.live.error ? `<p class="score-warning">${esc(r.live.error)}</p>` : ''}
@@ -1913,6 +1914,61 @@ async function openEmMail(id) {
     toast('Score email sent to ' + s.to);
     openEmDetail(id);
   })));
+}
+
+/* "Send score mail to all employees": everyone with a score in the open period is ticked → Send → goes out one by one in the background */
+async function openEmAll() {
+  const key = S.emShown && S.emShown.key, r = key && S.em[key];
+  if (!r) return toast('Open an EM Score period first.', 'warn');
+  const d = await api('api_emScoreMailAllInfo', key);
+  if (d.job && d.job.running) return emAllProgress();
+  const P = r.period, ids = new Set(d.people.filter(p => p.email && !p.sentToday && !p.skip).map(p => p.empId)), none = d.people.filter(p => !p.email);
+  let q = '';
+  const ov = modal(mHead('Send score mail to all employees', `${esc(P.title)} (${dmy(P.from)} – ${dmy(P.to)}) · each person gets only their own score`) + `
+    <div class="mdl-b form">
+      ${d.testTo ? `<div class="note warn">Test mode is on: every email goes to ${esc(d.testTo)} only.</div>` : ''}
+      ${d.people.length ? '' : '<div class="note">Nobody has a score in this period yet.</div>'}
+      <div class="field"><label>Employees <span class="faint" id="eaCount"></span></label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><div class="inp-ic" style="flex:1;min-width:200px">${ic('search')}<input class="inp outl" id="eaQ" placeholder="Search name or ID"></div>
+          <button type="button" class="btn ghost sm" id="eaTick">Tick all shown</button><button type="button" class="btn ghost sm" id="eaNone">Untick all</button></div>
+        <div id="eaList" style="max-height:360px;overflow:auto;border:1px solid var(--line, #E0E0E0);border-radius:8px"></div></div>
+      ${none.length ? `<div class="muted" style="font-size:13px">No email address, so not sent: ${esc(none.map(p => p.name).join(', '))}</div>` : ''}
+    </div>
+    <div class="mdl-f"><button class="btn ghost" data-act="close">Cancel</button><button class="btn c" id="eaGo"></button></div>`, { wide: true });
+  const can = d.people.filter(p => p.email), shown = () => can.filter(p => has(p.empId + ' ' + p.name + ' ' + p.location, q));
+  const count = () => {
+    $('#eaCount', ov).textContent = '· ' + ids.size + ' of ' + can.length + ' ticked';
+    $('#eaGo', ov).innerHTML = ic('send', 'sm') + ` Send to ${ids.size} employee${ids.size === 1 ? '' : 's'}`; $('#eaGo', ov).disabled = !ids.size;
+  };
+  const draw = () => {
+    $('#eaList', ov).innerHTML = shown().map(p => `<label style="display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid var(--line, #EEE);cursor:pointer">
+      <input type="checkbox" class="ck" data-ea="${esc(p.empId)}" ${ids.has(p.empId) ? 'checked' : ''}><span style="flex:1;min-width:0"><b style="font-weight:500">${esc(p.name)}</b> <span class="faint" style="font-size:12px;word-break:break-all">${esc(p.empId)} · ${esc(p.email)}</span>${p.sentToday ? ' <span class="st green">Sent today</span>' : ''}</span>${scChip(p.final)}</label>`).join('') || '<div class="muted" style="padding:12px">No employee matches.</div>';
+    count();
+  };
+  draw();
+  $('#eaList', ov).addEventListener('change', e => { const c = e.target.closest('[data-ea]'); if (!c) return; c.checked ? ids.add(c.dataset.ea) : ids.delete(c.dataset.ea); count(); });
+  $('#eaQ', ov).addEventListener('input', e => { q = e.target.value; draw(); });
+  $('#eaTick', ov).addEventListener('click', () => { shown().forEach(p => ids.add(p.empId)); draw(); });
+  $('#eaNone', ov).addEventListener('click', () => { ids.clear(); draw(); });
+  $('#eaGo', ov).addEventListener('click', e => quiet(busy(e.currentTarget, async () => { await api('api_emScoreMailAll', key, [...ids]); emAllProgress(); })));
+}
+/* progress of the running (or last) send; closing the box does not stop it */
+async function emAllProgress() {
+  const ov = modal(mHead('Sending score emails', 'You can close this box and keep working. The emails keep going out.') + `
+    <div class="mdl-b" id="eaProg"><div class="muted">Starting…</div></div><div class="mdl-f"><button class="btn c" data-act="close">Close</button></div>`);
+  while (document.contains(ov)) {
+    let j; try { j = await api('api_emScoreMailAllStatus'); } catch (e) { j = null; }
+    const el = $('#eaProg', ov);
+    if (j && el) {
+      const n = j.sent + j.failed.length;
+      el.innerHTML = `<div style="font-size:15px"><b class="num">${j.sent}</b> of <b class="num">${j.total}</b> sent · ${esc(j.title)}${j.running ? '' : ' · <b>finished</b>'}</div>
+        <progress max="${j.total || 1}" value="${n}" style="width:100%;height:10px;margin:10px 0"></progress>
+        ${j.stopped ? `<div class="note warn">${esc(j.stopped)}</div>` : ''}
+        ${j.failed.length ? `<div class="sec-t">Not sent: ${j.failed.length}</div>${j.failed.map(f => `<div style="font-size:13px;padding:3px 0"><b>${esc(f.name)}</b> · ${esc(f.error)}</div>`).join('')}` : ''}`;
+      if (!j.running) return;
+    }
+    await new Promise(r => setTimeout(r, 3000));
+  }
 }
 
 /* "Mail to Director": tick employees → preview → one email with their scores to the Director (address editable, remembered) */

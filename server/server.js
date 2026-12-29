@@ -113,7 +113,16 @@ function withReference(out, key) {
   return r;
 }
 const EM_KEYS = ['last', 'week', 'month', 'lastMonth'];
+const scoreAll = require('./score-mail').scoreMail({ run, log, remaining: () => mail.remainingQuota(store),
+  period: async key => {
+    if (!EM_KEYS.includes(key)) throw new Error('Choose Last Week, This Week, This Month or Last Month.');
+    return withReference(await run('api_emScore', [null, key]), key);
+  } });
 const SRV = {
+  /** EM Score → "Send score mail to all employees": who would get it · start · progress */
+  api_emScoreMailAllInfo: (u, key) => scoreAll.info(key),
+  api_emScoreMailAll: (u, key, empIds) => scoreAll.start(key, empIds, u ? (u.name || u.email) : 'App'),
+  api_emScoreMailAllStatus: () => scoreAll.status(),
   api_emScoreMailLog: (u, empId) => run('emScoreMailLog_', [String(empId)]),
   /** EM Score → person → "Send Score Email". opts.send false = preview (+ the log), true = send now and log it. */
   api_emScoreMail: async (u, key, empId, opts) => {
